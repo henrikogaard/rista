@@ -134,7 +134,8 @@ impl Workspace {
                                     .text_color(cx.theme().muted_foreground)
                                     .child(program.clone()),
                             );
-                        discovery::one_line("tool-result", format!("{name} · {program}"), line)
+                        let beside = Some(program.clone()).filter(|program| *program != name);
+                        discovery::one_line("tool-result", &name, beside, line)
                     })
             })
             .collect();
@@ -239,6 +240,7 @@ impl Workspace {
                     }
                 });
             let picker = discovery::fit(picker, px(420.), window);
+            let picker = discovery::heard(&state, picker);
             discovery::picker_dialog(dialog, tools_label.clone(), picker).overlay_closable(true)
         });
         window.defer(cx, move |window, cx| {

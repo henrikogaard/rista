@@ -51,7 +51,7 @@ fn at_rest(open: &Open, cx: &mut TestAppContext) {
 
 /// The rows of an open list that are drawn, from the top down.
 fn rows(open: &Open, cx: &mut TestAppContext) -> Vec<(String, Bounds<Pixels>)> {
-    let names = ScreenReader::start(open.record.window, cx).names(Role::Label, cx);
+    let names = ScreenReader::start(open.record.window, cx).names(Role::ListBoxOption, cx);
     let mut drawn = VisualTestContext::from_window(open.record.window, cx);
     let mut rows: Vec<_> = (names.into_iter())
         .filter_map(|name| {
@@ -78,10 +78,7 @@ fn chosen(open: &Open, cx: &mut TestAppContext) -> Option<String> {
         .find(|node| node.is(Role::ListBoxOption) && node.selected == Some(true))
         .expect("a row is chosen")
         .name;
-    let mut row = rows;
-    row.retain(|(said, _)| said.starts_with(&name));
-    row.sort_by_key(|(said, _)| said.len());
-    let (said, at) = row.into_iter().next()?;
+    let (said, at) = rows.into_iter().find(|(said, _)| *said == name)?;
     let mut drawn = VisualTestContext::from_window(open.record.window, cx);
     let dialog = drawn.debug_bounds("dialog-0").unwrap();
     let foot = drawn.debug_bounds("picker-foot");
@@ -119,8 +116,7 @@ fn a_long_list_of_notes_ends_where_it_says(cx: &mut TestAppContext) {
         let window = open.record.window;
         cx.simulate_keystrokes(window, "secondary-p");
         let first = chosen(&open, cx).unwrap();
-        // The first line of a note is on its row.
-        assert_eq!(first, "Note.md · Text.");
+        assert_eq!(first, "Note.md");
         for _ in 0..14 {
             press(window, "down", cx);
             chosen(&open, cx).unwrap();

@@ -1,7 +1,9 @@
 //! Search and navigation are local to the settings window. Entries only
 //! identify destinations, so finding a shortcut never dispatches its command.
 use super::*;
-use crate::accessibility::{ActionExt, KeyboardScroll, KeyboardStopExt as _, Settled};
+use crate::accessibility::{
+    arrows_came_to, ActionExt, KeyboardScroll, KeyboardStopExt as _, Settled,
+};
 use crate::actions::{CloseTab, OpenSettings};
 use crate::windows::{leave_settings, show_ring};
 use gpui_kit::assets::IconName;
@@ -374,6 +376,11 @@ impl SettingsView {
             let next = (at + delta).rem_euclid(categories.len() as isize) as usize;
             self.show(Target::Category(categories[next]), window, cx);
             self.nav.categories_scroll.scroll_to_item(next);
+            let row = [
+                "settings-categories".into(),
+                ("settings-category", next).into(),
+            ];
+            arrows_came_to("settings", row, window, cx);
             return;
         }
         if self.nav.page.is_some() {
@@ -384,6 +391,12 @@ impl SettingsView {
             self.nav.selected =
                 (self.nav.selected as isize + delta).rem_euclid(len as isize) as usize;
             self.nav.results_scroll.scroll_to_item(self.nav.selected);
+            let row = [
+                "settings-pane".into(),
+                "settings-results".into(),
+                ("settings-result", self.nav.selected).into(),
+            ];
+            arrows_came_to("settings", row, window, cx);
             cx.notify();
         }
     }

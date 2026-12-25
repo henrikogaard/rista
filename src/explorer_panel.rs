@@ -746,7 +746,7 @@ impl Workspace {
             });
             let picker = match quick {
                 true => discovery::Picker::Files.render(&picker_view, &state, command),
-                false => div().child(command),
+                false => discovery::heard(&state, command),
             };
             discovery::picker_dialog(dialog, name, picker)
         });

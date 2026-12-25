@@ -2,7 +2,9 @@
 pub(super) mod pair;
 pub(super) mod sample;
 
-use crate::accessibility::{choice, select_name, KeyboardScroll, KeyboardStopExt as _};
+use crate::accessibility::{
+    choice, select_name, values, KeyboardScroll, KeyboardStopExt as _, Values,
+};
 use crate::settings::{Appearance, Language, Settings};
 use crate::settings_panel::SettingsView;
 use crate::theme::{self, ThemeCatalog};
@@ -13,7 +15,7 @@ use gpui_kit::component::color_picker::{ColorPickerEvent, ColorPickerState, Colo
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::live_region::LiveRegion;
 use gpui_kit::component::scroll::ScrollableElement;
-use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectState};
+use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::tab::TabBar;
 use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme, IndexPath, Sizable, WindowExt};
@@ -59,7 +61,7 @@ struct Studio {
     draft: Pair,
     fallback: Pair,
     compare: bool,
-    sources: [Entity<SelectState<SearchableVec<String>>>; 2],
+    sources: [Entity<SelectState<Values>>; 2],
     fields: Vec<Entity<ColorPickerState>>,
     scroll: KeyboardScroll,
     /// What an import or export did, or why something could not be done.
@@ -115,17 +117,12 @@ impl Studio {
                 .position(|n| original.0[i]["name"] == *n)
                 .unwrap_or_default();
             let state = cx.new(|cx| {
-                SelectState::new(
-                    SearchableVec::new(names),
-                    Some(IndexPath::new(index)),
-                    window,
-                    cx,
-                )
+                SelectState::new(values(names, cx), Some(IndexPath::new(index)), window, cx)
             });
             cx.subscribe_in(
                 &state,
                 window,
-                move |this, _, event: &SelectEvent<SearchableVec<String>>, window, cx| {
+                move |this, _, event: &SelectEvent<Values>, window, cx| {
                     if let SelectEvent::Confirm(Some(name)) = event {
                         if let Some(variant) = cx.global::<ThemeCatalog>().sources.get(name) {
                             if this.original.0[i] == *variant {

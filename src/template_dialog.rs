@@ -1,24 +1,19 @@
 //! Two steps: edit a proposed workflow, then review a frozen expansion.
 //! Creating once never changes preferences. Saving a rule never creates a file.
 use super::*;
-use crate::accessibility::select_name;
+use crate::accessibility::{searchable, select_name, values, Values};
 use crate::dialogs::{facts, problem, refusal};
 use crate::native_path::portable;
 use crate::templater::{self, Diagnostic, Expanded};
 use gpui_kit::component::input::{Textarea, TextareaState};
-use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectState};
+use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 
-type Picker = Entity<SelectState<SearchableVec<String>>>;
+type Picker = Entity<SelectState<Values>>;
 
 fn picker(items: Vec<String>, index: usize, window: &mut Window, cx: &mut App) -> Picker {
     cx.new(|cx| {
-        SelectState::new(
-            SearchableVec::new(items),
-            Some(IndexPath::new(index)),
-            window,
-            cx,
-        )
-        .searchable(true)
+        SelectState::new(values(items, cx), Some(IndexPath::new(index)), window, cx)
+            .searchable(true)
     })
 }
 
@@ -126,7 +121,7 @@ impl Workspace {
             cx.subscribe_in(
                 &scope,
                 window,
-                move |form, _, event: &SelectEvent<SearchableVec<String>>, window, cx| {
+                move |form, _, event: &SelectEvent<Values>, window, cx| {
                     if let SelectEvent::Confirm(Some(label)) = event {
                         if let Some((_, rule)) = scopes.iter().find(|(name, _)| name == label) {
                             form.load(rule, window, cx);
@@ -480,15 +475,23 @@ impl Render for Form {
             content = content
                 .child(field(
                     kind,
-                    Select::new(&self.scope).accessibility_label(select_name(kind, &self.scope, cx)).w_full(),
+                    searchable(
+                        &self.scope,
+                        Select::new(&self.scope)
+                            .accessibility_label(select_name(kind, &self.scope, cx))
+                            .w_full(),
+                    ),
                     cx,
                 ))
                 .child(
                     field(
                         template,
-                        Select::new(&self.source)
-                            .accessibility_label(select_name(template, &self.source, cx))
-                            .w_full(),
+                        searchable(
+                            &self.source,
+                            Select::new(&self.source)
+                                .accessibility_label(select_name(template, &self.source, cx))
+                                .w_full(),
+                        ),
                         cx,
                     )
                     .when(self.templates_empty, |col| {

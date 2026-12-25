@@ -1,9 +1,12 @@
 //! Shared semantics for compact controls that don't display their full name.
 use crate::workspace_design::TypeScale as _;
+use gpui_kit::base::actions::{SelectDown, SelectUp};
 use gpui_kit::base::FocusableExt as _;
-use gpui_kit::component::select::{SearchableVec, SelectState};
+use gpui_kit::component::input::AnyInputState;
+use gpui_kit::component::select::{SearchableVec, SelectItem, SelectState};
 use gpui_kit::component::{
     button::Button, h_flex, live_region::LiveRegion, switch::Switch, tab::Tab, ActiveTheme as _,
+    IndexPath, WindowExt as _,
 };
 use gpui_kit::*;
 use std::cell::{Cell, RefCell};
@@ -131,7 +134,7 @@ pub(crate) fn choice(setting: &str, choice: impl Into<SharedString>) -> Tab {
 /// value is chosen, so there the name says it.
 pub(crate) fn select_name(
     name: &str,
-    list: &Entity<SelectState<SearchableVec<String>>>,
+    list: &Entity<SelectState<Values>>,
     cx: &App,
 ) -> SharedString {
     let chosen = list.read(cx).selected_value();
@@ -162,6 +165,113 @@ pub(crate) fn forward_focus() {
     // subclass of `NSWindow` for its windows before `main`.
     unsafe { accesskit_macos::add_focus_forwarder_to_window_class("GPUIWindow") }
 }
+
+/// The values of a list, where each row can tell which one the list is on.
+pub(crate) type Values = SearchableVec<Value>;
+
+#[derive(Clone)]
+pub(crate) struct Value {
+    text: String,
+    list: WeakEntity<SelectState<Values>>,
+}
+
+pub(crate) fn values(
+    texts: impl IntoIterator<Item = String>,
+    cx: &Context<SelectState<Values>>,
+) -> Values {
+    let list = cx.weak_entity();
+    let value = |text| Value {
+        text,
+        list: list.clone(),
+    };
+    SearchableVec::new(texts.into_iter().map(value).collect::<Vec<_>>())
+}
+
+impl SelectItem for Value {
+    type Value = String;
+
+    fn title(&self) -> SharedString {
+        self.text.clone().into()
+    }
+
+    fn value(&self) -> &String {
+        &self.text
+    }
+
+    /// The open list has the keyboard, and a screen reader is told of the row
+    /// the arrows came to only if the list names it.
+    fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let list = self.list.clone();
+        div()
+            .child(self.title())
+            .child(gpui_kit::base::active_row(move |cx| {
+                Some(value_row(list.upgrade()?.read(cx).selected_index(cx)?))
+            }))
+    }
+}
+
+/// What the library calls a row in a list of values.
+fn value_row(row: IndexPath) -> ElementId {
+    format!("list-item-{row}").into()
+}
+
+/// The same for a list of values with a field above it, which keeps the
+/// keyboard.
+pub(crate) fn searchable(list: &Entity<SelectState<Values>>, select: impl IntoElement) -> Div {
+    let list = list.clone();
+    div().child(select).after_arrows(move |window, cx| {
+        if let Some(row) = list.read(cx).selected_index(cx) {
+            let row = [
+                "list-scroll-bounce".into(),
+                "virtual-list".into(),
+                value_row(row),
+            ];
+            arrows_came_to("list-state", row, window, cx);
+        }
+    })
+}
+
+/// The arrows chose a row of a list while the keyboard stays in the field. A
+/// screen reader is told of it only if the field names the row, which it does
+/// until somebody types. `around` is an element around both, and `row` the ids
+/// from there to the row.
+pub(crate) fn arrows_came_to<const N: usize>(
+    around: impl Into<ElementId>,
+    row: [ElementId; N],
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if let Some(AnyInputState::Input(field)) = window.focused_input(cx) {
+        field.update(cx, |field, cx| {
+            field.set_active_row(around, row, window, cx)
+        });
+    }
+}
+
+/// Something else than the arrows chose a row.
+pub(crate) fn back_to_field(window: &mut Window, cx: &mut App) {
+    if let Some(AnyInputState::Input(field)) = window.focused_input(cx) {
+        field.update(cx, |field, cx| field.clear_active_row(cx));
+    }
+}
+
+pub(crate) trait ArrowsExt: InteractiveElement {
+    /// Run `then` after a list inside has moved its choice for an arrow.
+    fn after_arrows(self, then: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        let up = Rc::new(then);
+        let down = up.clone();
+        self.capture_action(move |_: &SelectUp, window, cx| {
+            let then = up.clone();
+            window.defer(cx, move |window, cx| then(window, cx));
+        })
+        .capture_action(move |_: &SelectDown, window, cx| {
+            let then = down.clone();
+            window.defer(cx, move |window, cx| then(window, cx));
+        })
+    }
+}
+
+impl<E: InteractiveElement> ArrowsExt for E {}
 
 fn name_with_value(name: &str, value: Option<&String>) -> SharedString {
     match value {

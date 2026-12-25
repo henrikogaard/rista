@@ -127,3 +127,134 @@ fn a_shortcut_that_is_taken_is_said_each_time(cx: &mut TestAppContext) {
         assert_eq!(reader.said(cx), Vec::<String>::new());
     }
 }
+
+/// The row that is marked as chosen is the place of the keyboard, though the
+/// field keeps it.
+fn at_chosen(role: Role, reader: &ScreenReader, cx: &mut TestAppContext) -> String {
+    let place = reader.focus(cx);
+    assert!(place.is(role), "{place:?}");
+    assert_eq!(place.selected, Some(true));
+    place.name
+}
+
+#[gpui_kit::test]
+fn the_arrows_are_followed_in_the_search_of_settings(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Work");
+    start(&Settings::default(), cx);
+    let shown = Open::new(&root, cx).settings(None, cx);
+    let window = shown.0.window;
+    let reader = ScreenReader::start(window, cx);
+    let at_field = |cx: &mut TestAppContext| {
+        assert!(shown.searching(cx));
+        let place = reader.focus(cx);
+        assert!(place.is(Role::TextInput), "{place:?}");
+    };
+    at_field(cx);
+    // With nothing typed they walk the pages.
+    let pages = shown.update(cx, |view, _, _| view.categories());
+    let label = |page: Category| page.label(Language::English);
+    for &page in pages[1..].iter().chain(&pages[..1]) {
+        cx.simulate_keystrokes(window, "down");
+        assert_eq!(at_chosen(Role::Tab, &reader, cx), label(page));
+    }
+    cx.simulate_keystrokes(window, "up");
+    let last = label(pages[pages.len() - 1]);
+    assert_eq!(at_chosen(Role::Tab, &reader, cx), last);
+    cx.simulate_input(window, "s");
+    at_field(cx);
+    let hits = shown.update(cx, |view, _, _| view.nav.results.clone());
+    assert!(hits.len() > 20);
+    let name = |hit: Target| hit.label(Language::English);
+    let at_hit = |hit: Target, cx: &mut TestAppContext| {
+        let place = at_chosen(Role::Button, &reader, cx);
+        assert!(place.starts_with(name(hit)), "{place}");
+    };
+    for &hit in hits[1..].iter().chain(&hits[..1]) {
+        cx.simulate_keystrokes(window, "down");
+        at_hit(hit, cx);
+    }
+    cx.simulate_keystrokes(window, "up");
+    at_hit(hits[hits.len() - 1], cx);
+    for (key, typed) in [("home", ""), ("", "i"), ("", "qxz")] {
+        cx.simulate_keystrokes(window, "down");
+        at_chosen(Role::Button, &reader, cx);
+        cx.simulate_keystrokes(window, key);
+        cx.simulate_input(window, typed);
+        at_field(cx);
+    }
+    // Nothing is found.
+    cx.simulate_keystrokes(window, "down up");
+    at_field(cx);
+    // The pages are there again once the field is empty.
+    cx.simulate_keystrokes(window, "secondary-a backspace");
+    at_field(cx);
+    cx.simulate_keystrokes(window, "down");
+    at_chosen(Role::Tab, &reader, cx);
+}
+
+#[gpui_kit::test]
+fn the_arrows_are_followed_in_a_list_of_values(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Work");
+    start(&Settings::default(), cx);
+    let shown = Open::new(&root, cx).settings(None, cx);
+    let window = shown.0.window;
+    let reader = ScreenReader::start(window, cx);
+    // Two lists of the same sizes, with more of them than there is room for.
+    // The first has the keyboard itself, the other a field that keeps it.
+    for (page, name, field) in [
+        (
+            Target::Category(Category::Typography),
+            "Note text size",
+            false,
+        ),
+        (
+            Target::Setting(Setting::WritingTypography),
+            "Prose size (px)",
+            true,
+        ),
+    ] {
+        shown.update(cx, |view, window, cx| view.navigate(Some(page), window, cx));
+        frames(window, cx);
+        while reader.focus(cx).name != name {
+            cx.simulate_keystrokes(window, "tab");
+        }
+        let closed = reader.focus(cx);
+        assert!(closed.is(Role::ComboBox), "{closed:?}");
+        let chosen: u32 = closed.value.as_ref().unwrap().parse().unwrap();
+        let at = |size: u32, cx: &mut TestAppContext| {
+            let place = at_chosen(Role::ListItem, &reader, cx);
+            assert_eq!(place, size.to_string());
+        };
+        let at_field = |cx: &mut TestAppContext| {
+            let place = reader.focus(cx);
+            assert!(place.is(Role::TextInput), "{place:?}");
+        };
+        cx.simulate_keystrokes(window, "enter");
+        if field {
+            at_field(cx);
+        } else {
+            at(chosen, cx);
+        }
+        for size in (chosen + 1..=28).chain(10..=chosen) {
+            cx.simulate_keystrokes(window, "down");
+            at(size, cx);
+        }
+        for size in (10..chosen).rev().chain([28]) {
+            cx.simulate_keystrokes(window, "up");
+            at(size, cx);
+        }
+        if field {
+            cx.simulate_input(window, "1");
+            at_field(cx);
+            cx.simulate_keystrokes(window, "down");
+            at_chosen(Role::ListItem, &reader, cx);
+            cx.simulate_input(window, "x");
+            at_field(cx);
+            // Nothing is found.
+            cx.simulate_keystrokes(window, "down up");
+            at_field(cx);
+        }
+        cx.simulate_keystrokes(window, "escape");
+        assert_eq!(reader.focus(cx), closed);
+    }
+}

@@ -19,6 +19,8 @@ use std::rc::Rc;
 
 #[path = "window_tests/caret.rs"]
 mod caret;
+#[path = "window_tests/chosen_row.rs"]
+mod chosen_row;
 #[path = "window_tests/file_dialogs.rs"]
 mod file_dialogs;
 #[path = "window_tests/line_ends.rs"]

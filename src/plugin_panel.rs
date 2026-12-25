@@ -100,7 +100,8 @@ impl Workspace {
                                 let name = div().flex_1().min_w_0().truncate();
                                 discovery::one_line(
                                     "plugin-command",
-                                    label.clone(),
+                                    &label,
+                                    None,
                                     h_flex().child(name.child(label.clone())),
                                 )
                             }),

@@ -3,6 +3,8 @@
 use crate::settings::Settings;
 use crate::windows::{self, WindowManager, WindowRecord};
 use gpui_kit::accesskit::{self, NodeId, Tree, TreeId, TreeUpdate};
+use gpui_kit::component::input::AnyInputState;
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::{
     div, AnyWindowHandle, App, AppContext, AsyncApp, Context, IntoElement, KeyDownEvent,
     KeyUpEvent, Keystroke, Render, Role, Task, TestAppContext, VisualTestContext, Window,
@@ -329,10 +331,24 @@ impl ScreenReader {
     }
 
     /// What is told as having the keyboard: the row a list is at, before the
-    /// list itself.
+    /// list itself or the field above it.
     pub(crate) fn focus(&self, cx: &mut TestAppContext) -> Node {
         let tree = self.tree(cx);
         let row = tree["active_descendant_focus"].as_str();
+        let named =
+            VisualTestContext::from_window(self.window, cx).update(|window, cx| {
+                match window.focused_input(cx)? {
+                    AnyInputState::Input(field) => field.read(cx).active_row(),
+                    _ => None,
+                }
+            });
+        if let Some(id) = named.map(|id| id.0.to_string()) {
+            assert_eq!(row, None);
+            let mut nodes = self.nodes(cx).into_iter();
+            return nodes
+                .find(|node| node.id == id)
+                .expect("the row a field names is in the tree");
+        }
         let focus = row.or(tree["gpui_focus"].as_str()).unwrap_or_default();
         Node::read(&tree["nodes"][focus])
     }

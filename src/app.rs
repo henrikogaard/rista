@@ -52,7 +52,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::ops::Range;
@@ -9087,8 +9087,12 @@ impl Workspace {
                                     .text_color(theme.muted_foreground)
                                     .child(line_label.clone()),
                             );
-                        let said = format!("{display} · {line_label}");
-                        discovery::one_line("heading-result", said, line)
+                        discovery::one_line(
+                            "heading-result",
+                            &display,
+                            Some(line_label.clone()),
+                            line,
+                        )
                     })
             })
             .collect();
@@ -9127,8 +9131,8 @@ impl Workspace {
                                     .child(language.text("Unbound", "Ikke tilordnet")),
                             );
                         }
-                        let said = hotkeys::hint(cx, shortcut_id, &label);
-                        discovery::one_line("command-result", said, row)
+                        let keys = hotkeys::shortcut_label(cx, shortcut_id);
+                        discovery::one_line("command-result", &label, keys, row)
                     })
             })
             .collect();
@@ -9157,7 +9161,7 @@ impl Workspace {
                         let line = h_flex()
                             .child(icon.size_4().flex_shrink_0())
                             .child(div().flex_1().min_w_0().truncate().child(name.clone()));
-                        discovery::one_line("tool-result", name.clone(), line)
+                        discovery::one_line("tool-result", &name, None, line)
                     })
             })
             .collect();

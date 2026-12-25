@@ -1,7 +1,7 @@
 //! Project-wide text search — a small dialog: one input, results beneath.
 //! A single click previews a hit. Double-click or Return opens the matching line.
 
-use crate::accessibility::{ActionExt, Settled};
+use crate::accessibility::{arrows_came_to, ActionExt, Settled};
 use crate::dialogs::{DialogExt, DialogSize};
 use crate::search_query::{Query, Term};
 use crate::search_service::{ReplacePlan, SearchOptions, SearchResult, SearchService, SearchSort};
@@ -355,6 +355,10 @@ impl ProjectSearch {
         self.error = None;
         self.explanation = None;
         self.results.clear();
+        // The row the arrows came to goes with them.
+        for field in [&self.query_input, &self.replace_input] {
+            field.update(cx, |field, cx| field.clear_active_row(cx));
+        }
         self.total = 0;
         self.more = false;
         self.selected_index = 0;
@@ -458,24 +462,34 @@ impl ProjectSearch {
     fn on_search_next(
         &mut self,
         _: &SearchNextResult,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.results.is_empty() {
-            self.selected_index = (self.selected_index + 1).min(self.results.len() - 1);
-            self.results_scroll.scroll_to_item(self.selected_index);
-            cx.notify();
-        }
+        self.choose(self.selected_index + 1, window, cx);
     }
 
     fn on_search_previous(
         &mut self,
         _: &SearchPreviousResult,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.selected_index = self.selected_index.saturating_sub(1);
+        self.choose(self.selected_index.saturating_sub(1), window, cx);
+    }
+
+    fn choose(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(last) = self.results.len().checked_sub(1) else {
+            return;
+        };
+        self.selected_index = row.min(last);
         self.results_scroll.scroll_to_item(self.selected_index);
+        let row = [
+            "project-search-results".into(),
+            // A component is known by its type.
+            std::any::type_name::<ListItem>().into(),
+            self.selected_index.into(),
+        ];
+        arrows_came_to(ElementId::View(cx.entity_id()), row, window, cx);
         cx.notify();
     }
 }

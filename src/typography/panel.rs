@@ -1,11 +1,11 @@
 use super::{Choices, Session};
-use crate::accessibility::{select_name, KeyboardStopExt as _};
+use crate::accessibility::{searchable, select_name, values, KeyboardStopExt as _, Values};
 use crate::workspace_design::TypeScale as _;
 use crate::{app::Workspace, preview, settings::Settings};
 use gpui_kit::base::StyledExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::live_region::LiveRegion;
-use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectState};
+use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Disableable, IndexPath, Sizable};
 use gpui_kit::*;
 
@@ -59,7 +59,7 @@ fn set_choice<T: Copy + PartialEq>(choice: &mut Option<T>, value: T, implicit: T
 }
 
 type Change = Box<dyn Fn(&mut Settings, Option<String>)>;
-type Picker = Entity<SelectState<SearchableVec<String>>>;
+type Picker = Entity<SelectState<Values>>;
 struct Field {
     state: Picker,
     label: String,
@@ -102,18 +102,13 @@ impl Panel {
                 items.len() - 1
             });
             let state = cx.new(|cx| {
-                SelectState::new(
-                    SearchableVec::new(items),
-                    Some(IndexPath::new(index)),
-                    window,
-                    cx,
-                )
-                .searchable(true)
+                SelectState::new(values(items, cx), Some(IndexPath::new(index)), window, cx)
+                    .searchable(true)
             });
             let subscription = cx.subscribe_in(
                 &state,
                 window,
-                move |this, _, event: &SelectEvent<SearchableVec<String>>, _, cx| {
+                move |this, _, event: &SelectEvent<Values>, _, cx| {
                     if let SelectEvent::Confirm(Some(v)) = event {
                         this.change(|s| apply(s, (v != auto).then(|| v.clone())), cx);
                     }
@@ -512,7 +507,7 @@ impl Render for Panel {
                 } else {
                     div().flex_1().min_w_0()
                 };
-                row = row.child(slot.child(select.w_full()));
+                row = row.child(slot.child(searchable(&field.state, select.w_full())));
             }
             if self.section == 0 && fields.len() == 1 {
                 // Heading sizes live on Levels. Keep all family selectors aligned.

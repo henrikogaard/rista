@@ -1,6 +1,7 @@
 //! Shared result rows and ways to move between the command palette,
 //! the file switcher and full-text search.
 use super::*;
+use crate::accessibility::{arrows_came_to, back_to_field, ArrowsExt as _};
 use crate::hotkeys;
 
 pub(crate) struct TabTitle {
@@ -154,10 +155,6 @@ pub(super) fn path_item(path: &Path, root: Option<&Path>) -> CommandItem {
             let snippet =
                 preview.get_or_init(|| (!is_dir).then(|| note_preview_snippet(&path)).flatten());
             let muted = cx.theme().muted_foreground;
-            let said = match snippet {
-                Some(text) => format!("{label} · {text}"),
-                None => label.clone(),
-            };
             let line = h_flex()
                 .child(Icon::new(icon).size_3p5().flex_shrink_0().text_color(muted))
                 .child(div().min_w_0().text_label().truncate().child(title.clone()))
@@ -181,20 +178,25 @@ pub(super) fn path_item(path: &Path, root: Option<&Path>) -> CommandItem {
                             .child(folder),
                     )
                 });
-            one_line("path-result", said, line)
+            one_line("path-result", &label, snippet.clone(), line)
         })
 }
 
 /// What a row of a picker shows. The list takes every row to be as high as
 /// one line of its text until the row is in sight, and one of another height
 /// moves the others and is measured again and again. So `line` lies over such
-/// a line and changes no height.
-pub(super) fn one_line(id: &'static str, said: String, line: Div) -> Stateful<Div> {
+/// a line and changes no height. The item has given the row its `name`, so only
+/// what stands `beside` that is said here.
+pub(super) fn one_line(
+    id: &'static str,
+    name: &str,
+    beside: Option<String>,
+    line: Div,
+) -> Stateful<Div> {
     div()
         .id(id)
-        .debug_selector(|| format!("row:{said}"))
-        .role(Role::Label)
-        .aria_value(said)
+        .debug_selector(|| format!("row:{name}"))
+        .when_some(beside, |row, text| row.role(Role::Label).aria_value(text))
         .relative()
         .w_full()
         .child("\u{a0}")
@@ -227,6 +229,32 @@ pub(super) fn fit(command: Command, most: Pixels, window: &Window) -> Command {
     command
 }
 
+/// The list of a picker, where a screen reader hears the row the arrows came to.
+pub(super) fn heard(state: &Entity<CommandState>, command: Command) -> Div {
+    let state = state.clone();
+    let arrows_at = Rc::new(Cell::new(None));
+    let chosen_by_arrows = arrows_at.clone();
+    // The pointer chooses the row it comes over, also under somebody who types.
+    let command = command.on_select(move |row, window, cx| {
+        if chosen_by_arrows.get() != Some(row) {
+            back_to_field(window, cx);
+        }
+    });
+    let host = div().w_full().child(command);
+    host.after_arrows(move |window, cx| {
+        arrows_at.set(state.read(cx).selected_index());
+        if let Some(row) = arrows_at.get() {
+            let row = [
+                "command-list-container".into(),
+                "command-scroll-bounce".into(),
+                "command-list".into(),
+                row.into(),
+            ];
+            arrows_came_to("command", row, window, cx);
+        }
+    })
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Picker {
     Commands,
@@ -255,20 +283,16 @@ impl Picker {
         let switch_state = state.clone();
         let search_view = workspace.clone();
         let search_state = state.clone();
-        let host =
-            div()
-                .w_full()
-                .child(command)
-                .on_action(move |_: &OpenProjectSearch, window, cx| {
-                    let query = search_state.read(cx).query(cx);
-                    window.close_dialog(cx);
-                    search::open_project_search_for(
-                        search_view.clone(),
-                        Some(content_query(&query)),
-                        window,
-                        cx,
-                    );
-                });
+        let host = heard(state, command).on_action(move |_: &OpenProjectSearch, window, cx| {
+            let query = search_state.read(cx).query(cx);
+            window.close_dialog(cx);
+            search::open_project_search_for(
+                search_view.clone(),
+                Some(content_query(&query)),
+                window,
+                cx,
+            );
+        });
         match self {
             Self::Files => host.on_action(move |_: &OpenCommandPalette, window, cx| {
                 let query = switch_state.read(cx).query(cx);

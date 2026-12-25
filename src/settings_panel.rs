@@ -14,7 +14,8 @@ use navigation::{search_prompt, Navigation};
 use preview::{Preview, Refresh};
 
 use crate::accessibility::{
-    choice, select_name, KeyboardScroll, KeyboardStopExt as _, Settled, SwitchExt as _,
+    choice, select_name, values, KeyboardScroll, KeyboardStopExt as _, Settled, SwitchExt as _,
+    Values,
 };
 use crate::app::Workspace;
 use crate::dialogs::{self, AlertExt};
@@ -34,7 +35,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::live_region::LiveRegion;
 use gpui_kit::component::scroll::ScrollableElement;
-use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectState};
+use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tab::TabBar;
 use gpui_kit::component::theme::ThemeMode;
@@ -71,10 +72,10 @@ pub struct SettingsView {
     recording: Option<String>,
     expanded_shortcut: Option<&'static str>,
     hotkey_notice: Option<HotkeyNotice>,
-    font_select: Entity<SelectState<SearchableVec<String>>>,
-    font_size_select: Entity<SelectState<SearchableVec<String>>>,
-    ui_size_select: Entity<SelectState<SearchableVec<String>>>,
-    tab_size_select: Entity<SelectState<SearchableVec<String>>>,
+    font_select: Entity<SelectState<Values>>,
+    font_size_select: Entity<SelectState<Values>>,
+    ui_size_select: Entity<SelectState<Values>>,
+    tab_size_select: Entity<SelectState<Values>>,
     theme_write_failed: bool,
     snippets_folder_failed: bool,
     folder_failed: Option<Setting>,
@@ -161,7 +162,7 @@ impl SettingsView {
             .unwrap_or(0);
         let font_select = cx.new(|cx| {
             SelectState::new(
-                SearchableVec::new(families),
+                values(families, cx),
                 Some(IndexPath::new(font_ix)),
                 window,
                 cx,
@@ -173,7 +174,7 @@ impl SettingsView {
             .unwrap_or(4);
         let font_size_select = cx.new(|cx| {
             SelectState::new(
-                SearchableVec::new(FONT_SIZES.iter().map(|s| s.to_string()).collect::<Vec<_>>()),
+                values(FONT_SIZES.iter().map(|s| s.to_string()), cx),
                 Some(IndexPath::new(size_ix)),
                 window,
                 cx,
@@ -185,7 +186,7 @@ impl SettingsView {
             .unwrap_or(2);
         let ui_size_select = cx.new(|cx| {
             SelectState::new(
-                SearchableVec::new(UI_SIZES.iter().map(|s| s.to_string()).collect::<Vec<_>>()),
+                values(UI_SIZES.iter().map(|s| s.to_string()), cx),
                 Some(IndexPath::new(ui_ix)),
                 window,
                 cx,
@@ -197,7 +198,7 @@ impl SettingsView {
             .unwrap_or(1);
         let tab_size_select = cx.new(|cx| {
             SelectState::new(
-                SearchableVec::new(TAB_SIZES.iter().map(|s| s.to_string()).collect::<Vec<_>>()),
+                values(TAB_SIZES.iter().map(|s| s.to_string()), cx),
                 Some(IndexPath::new(tab_ix)),
                 window,
                 cx,
@@ -309,7 +310,7 @@ impl SettingsView {
         subs.push(cx.subscribe_in(
             &font_select,
             window,
-            |this, _e, event: &SelectEvent<SearchableVec<String>>, window, cx| {
+            |this, _e, event: &SelectEvent<Values>, window, cx| {
                 if let SelectEvent::Confirm(Some(font)) = event {
                     this.update_setting(cx, |s| s.editor_font_family = font.to_string(), window);
                 }
@@ -318,7 +319,7 @@ impl SettingsView {
         subs.push(cx.subscribe_in(
             &font_size_select,
             window,
-            |this, _e, event: &SelectEvent<SearchableVec<String>>, window, cx| {
+            |this, _e, event: &SelectEvent<Values>, window, cx| {
                 if let SelectEvent::Confirm(Some(size)) = event {
                     if let Ok(size) = size.parse::<f32>() {
                         this.update_setting(cx, |s| s.editor_font_size = size, window);
@@ -329,7 +330,7 @@ impl SettingsView {
         subs.push(cx.subscribe_in(
             &ui_size_select,
             window,
-            |this, _e, event: &SelectEvent<SearchableVec<String>>, window, cx| {
+            |this, _e, event: &SelectEvent<Values>, window, cx| {
                 if let SelectEvent::Confirm(Some(size)) = event {
                     if let Ok(size) = size.parse::<f32>() {
                         this.update_setting(cx, |s| s.ui_font_size = size, window);
@@ -340,7 +341,7 @@ impl SettingsView {
         subs.push(cx.subscribe_in(
             &tab_size_select,
             window,
-            |this, _e, event: &SelectEvent<SearchableVec<String>>, window, cx| {
+            |this, _e, event: &SelectEvent<Values>, window, cx| {
                 if let SelectEvent::Confirm(Some(size)) = event {
                     if let Ok(size) = size.parse::<usize>() {
                         this.update_setting(cx, |s| s.tab_size = size, window);
@@ -556,7 +557,7 @@ impl SettingsView {
     }
 
     fn sync_numeric_select(
-        select: &Entity<SelectState<SearchableVec<String>>>,
+        select: &Entity<SelectState<Values>>,
         previous: String,
         current: String,
         values: &[&str],
