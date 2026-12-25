@@ -415,7 +415,7 @@ fn a_name_waits_while_another_window_is_in_front(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_title_nobody_changed_is_no_new_name(cx: &mut TestAppContext) {
     type Rename = fn(&Open, &Path, &mut TestAppContext);
-    let renames: [(&str, Rename); 2] = [
+    let renames: &[(&str, Rename)] = &[
         ("in another window", |_, root, cx| {
             let other = Open::new(root, cx);
             let note = root.join("Note.md");
@@ -423,6 +423,8 @@ fn a_title_nobody_changed_is_no_new_name(cx: &mut TestAppContext) {
                 assert!(ws.rename_note_inline(note, "Boat".into(), window, cx))
             });
         }),
+        // Windows has no identity of a file that shows it is the same one.
+        #[cfg(unix)]
         ("in another program", |open, root, cx| {
             let [from, to] = ["Note.md", "Boat.md"].map(|name| root.join(name));
             std::fs::rename(&from, &to).unwrap();
@@ -433,7 +435,7 @@ fn a_title_nobody_changed_is_no_new_name(cx: &mut TestAppContext) {
             });
         }),
     ];
-    for (place, rename) in renames {
+    for (place, rename) in renames.iter().copied() {
         for (typed, shows, then) in [
             ("end", "Boat", "Boat.md"),
             ("x backspace", "Boat", "Boat.md"),
