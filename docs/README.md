@@ -27,7 +27,7 @@ records what shipped in each release, including the four modes in 0.4.0.
 - [Writing typography](typography.md) — fonts, heading levels, spacing, page layout and reusable styles.
 - [Note text size and zoom](note-zoom.md) — sizing, wrapping and style overrides in Live, Source, Preview and Split.
 - [Command-line interface](cli.md) — local commands, URL actions, and installation.
-- [Keyboard and VoiceOver](accessibility.md) — writing, navigation, focus, and macOS test evidence.
+- [Keyboard and screen readers](accessibility.md) — writing, navigation, focus, what a screen reader is told, and macOS test evidence.
 - [Desktop Capture on macOS](desktop-capture.md) — share text, links and attachments or capture from the menu bar.
 - [iPhone](iphone.md) and [iPad](ipad.md) — offline notes, Inbox capture, multitasking and split editing.
 - [Web clipper · Nettutklipp](web-clipper.md) — browser setup, local handoff, image limits and cancellation.
@@ -38,7 +38,7 @@ records what shipped in each release, including the four modes in 0.4.0.
 - [Transfer preferences](personal-profile.md) — review app and vault settings before applying or restoring a profile.
 - [Task agenda](task-agenda.md) — checkbox dates, priorities, repeats, reminders, moves and Undo.
 - [Folder pages](folder-pages.md) — personal views, shared introductions, pins, filters and the [attachment browser](folder-pages.md#browse-attachments).
-- [External file recovery](external-file-recovery.md) — compare edits, keep both versions and repair links after moves.
+- [External file recovery](external-file-recovery.md) — compare edits, keep both versions, repair links after moves and share a vault with Syncthing.
 - [Workspace design](workspace-design.md) — density, controls and the light and dark visual reference.
 - [Workspace presets](workspace-presets.md) — preview, customize and restore per-vault arrangements without replacing tabs.
 - [Import note collections / Importer notatsamlinger](collection-import.md) — local Markdown exports from Notion, Bear and Apple Notes.

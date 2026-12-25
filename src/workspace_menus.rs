@@ -70,6 +70,7 @@ impl Workspace {
         let language = workspace.settings.language;
         let sort = workspace.settings.tree_sort;
         let menu = menu
+            .accessibility_label(language.text("Notes actions", "Notathandlinger"))
             .item(
                 menu_row(
                     view,
@@ -222,7 +223,10 @@ impl Workspace {
         let current = workspace.vault.read(cx).root.clone();
         let vaults = workspace.settings.recent_vaults.clone();
         let names = vault_names(&vaults);
-        let menu = menu.min_w(px(220.)).max_w(px(360.));
+        let menu = menu
+            .accessibility_label(language.text("Vaults", "Hvelv"))
+            .min_w(px(220.))
+            .max_w(px(360.));
         let menu =
             vaults
                 .into_iter()
@@ -277,107 +281,108 @@ impl Workspace {
         let language = workspace.settings.language;
         let pinned = workspace.is_pinned(&path);
         let window_id = workspace.window_id;
-        menu.item(menu_row(
-            view,
-            if pinned {
-                IconName::PinOff
-            } else {
-                IconName::Pin
-            },
-            if pinned {
-                language.text("Unpin tab", "Løsne fane")
-            } else {
-                language.text("Pin tab", "Fest fane")
-            },
-            move |this, _, cx| this.toggle_pin_token(token, cx),
-        ))
-        .item({
-            let path = path.clone();
-            menu_row(
+        menu.accessibility_label(crate::native_path::name(&path))
+            .item(menu_row(
                 view,
-                IconName::Locate,
-                language.text("Reveal in tree", "Vis i filtreet"),
-                move |this, _, cx| this.reveal_file(&path, cx),
-            )
-        })
-        .separator()
-        .item(
-            menu_row(
-                view,
-                IconName::Columns2,
-                language.text("Split right", "Del til høyre"),
-                move |this, window, cx| {
-                    this.split_tab_into_group(token, group, Axis::Horizontal, false, window, cx)
+                if pinned {
+                    IconName::PinOff
+                } else {
+                    IconName::Pin
                 },
-            )
-            .shortcut("split_pane_right"),
-        )
-        .item(
-            menu_row(
-                view,
-                IconName::Rows2,
-                language.text("Split down", "Del ned"),
-                move |this, window, cx| {
-                    this.split_tab_into_group(token, group, Axis::Vertical, false, window, cx)
+                if pinned {
+                    language.text("Unpin tab", "Løsne fane")
+                } else {
+                    language.text("Pin tab", "Fest fane")
                 },
+                move |this, _, cx| this.toggle_pin_token(token, cx),
+            ))
+            .item({
+                let path = path.clone();
+                menu_row(
+                    view,
+                    IconName::Locate,
+                    language.text("Reveal in tree", "Vis i filtreet"),
+                    move |this, _, cx| this.reveal_file(&path, cx),
+                )
+            })
+            .separator()
+            .item(
+                menu_row(
+                    view,
+                    IconName::Columns2,
+                    language.text("Split right", "Del til høyre"),
+                    move |this, window, cx| {
+                        this.split_tab_into_group(token, group, Axis::Horizontal, false, window, cx)
+                    },
+                )
+                .shortcut("split_pane_right"),
             )
-            .shortcut("split_pane_down"),
-        )
-        .item(
-            menu_row(
+            .item(
+                menu_row(
+                    view,
+                    IconName::Rows2,
+                    language.text("Split down", "Del ned"),
+                    move |this, window, cx| {
+                        this.split_tab_into_group(token, group, Axis::Vertical, false, window, cx)
+                    },
+                )
+                .shortcut("split_pane_down"),
+            )
+            .item(
+                menu_row(
+                    view,
+                    IconName::ArrowRight,
+                    language.text("Next pane", "Neste redigeringsfelt"),
+                    |this, window, cx| this.cycle_pane(1, window, cx),
+                )
+                .shortcut("next_pane"),
+            )
+            .item(
+                menu_row(
+                    view,
+                    IconName::ArrowLeft,
+                    language.text("Previous pane", "Forrige redigeringsfelt"),
+                    |this, window, cx| this.cycle_pane(-1, window, cx),
+                )
+                .shortcut("previous_pane"),
+            )
+            .separator()
+            .item(new_window_row(view, path, language))
+            .item(
+                menu_row(
+                    view,
+                    IconName::SquareArrowOutUpRight,
+                    language.text("Move to new window", "Flytt til nytt vindu"),
+                    move |_, _, cx| {
+                        cx.defer(move |cx| {
+                            crate::windows::move_tab_to_new_window(window_id, Some(token), cx)
+                        })
+                    },
+                )
+                .shortcut("move_to_new_window"),
+            )
+            .separator()
+            .item(
+                menu_row(
+                    view,
+                    IconName::X,
+                    language.text("Close tab", "Lukk fane"),
+                    move |this, window, cx| this.close_tab_token(token, window, cx),
+                )
+                .shortcut("close_tab"),
+            )
+            .item(menu_row(
                 view,
-                IconName::ArrowRight,
-                language.text("Next pane", "Neste redigeringsfelt"),
-                |this, window, cx| this.cycle_pane(1, window, cx),
-            )
-            .shortcut("next_pane"),
-        )
-        .item(
-            menu_row(
+                IconName::ListX,
+                language.text("Close other tabs", "Lukk andre faner"),
+                move |this, window, cx| this.close_others_except_token(token, window, cx),
+            ))
+            .item(menu_row(
                 view,
-                IconName::ArrowLeft,
-                language.text("Previous pane", "Forrige redigeringsfelt"),
-                |this, window, cx| this.cycle_pane(-1, window, cx),
-            )
-            .shortcut("previous_pane"),
-        )
-        .separator()
-        .item(new_window_row(view, path, language))
-        .item(
-            menu_row(
-                view,
-                IconName::SquareArrowOutUpRight,
-                language.text("Move to new window", "Flytt til nytt vindu"),
-                move |_, _, cx| {
-                    cx.defer(move |cx| {
-                        crate::windows::move_tab_to_new_window(window_id, Some(token), cx)
-                    })
-                },
-            )
-            .shortcut("move_to_new_window"),
-        )
-        .separator()
-        .item(
-            menu_row(
-                view,
-                IconName::X,
-                language.text("Close tab", "Lukk fane"),
-                move |this, window, cx| this.close_tab_token(token, window, cx),
-            )
-            .shortcut("close_tab"),
-        )
-        .item(menu_row(
-            view,
-            IconName::ListX,
-            language.text("Close other tabs", "Lukk andre faner"),
-            move |this, window, cx| this.close_others_except_token(token, window, cx),
-        ))
-        .item(menu_row(
-            view,
-            IconName::ArrowRightToLine,
-            language.text("Close tabs to the right", "Lukk faner til høyre"),
-            move |this, window, cx| this.close_tabs_right_of_token(token, window, cx),
-        ))
+                IconName::ArrowRightToLine,
+                language.text("Close tabs to the right", "Lukk faner til høyre"),
+                move |this, window, cx| this.close_tabs_right_of_token(token, window, cx),
+            ))
     }
 }
 
@@ -424,181 +429,186 @@ fn file_menu(
         Some(parent) if !is_folder => parent.to_path_buf(),
         _ => path.clone(),
     };
-    menu.item({
-        let dir = dir.clone();
-        menu_row(
-            view,
-            IconName::FilePlus,
-            language.text("New note here", "Nytt notat her"),
-            move |this, window, cx| this.new_file_in(dir.clone(), window, cx),
-        )
-    })
-    .item(menu_row(
-        view,
-        IconName::LayoutDashboard,
-        language.text("New canvas here", "Nytt canvas her"),
-        move |this, window, cx| this.new_canvas_in(dir.clone(), window, cx),
-    ))
-    .when(is_folder, |menu| {
-        let path = path.clone();
-        menu.item(menu_row(
-            view,
-            IconName::LayoutTemplate,
-            language.text("Template for new notes…", "Mal for nye notater…"),
-            move |this, window, cx| this.show_template_workflows(Some(path.clone()), window, cx),
-        ))
-    })
-    .separator()
-    .item(new_window_row(view, path.clone(), language))
-    .when(is_note(&path) && !is_folder, |menu| {
-        let path = path.clone();
-        menu.item(menu_row(
-            view,
-            IconName::Waypoints,
-            language.text("Open local graph", "Åpne lokal graf"),
-            move |this, window, cx| this.open_local_graph_for(path.clone(), window, cx),
-        ))
-    })
-    .item({
-        let path = path.clone();
-        menu_row(
-            view,
-            IconName::ExternalLink,
-            language.text("Open in default app", "Åpne i standardappen"),
-            move |_, _, cx| crate::native_path::open_in_default_app(&path, cx),
-        )
-    })
-    .item({
-        let path = path.clone();
-        menu_row(
-            view,
-            IconName::FolderOpen,
-            if cfg!(target_os = "macos") {
-                language.text("Reveal in Finder", "Vis i Finder")
-            } else if cfg!(windows) {
-                language.text("Show in File Explorer", "Vis i Filutforsker")
-            } else {
-                language.text("Show in file manager", "Vis i filbehandler")
-            },
-            move |_, _, cx| cx.reveal_path(crate::native_path::desktop(&path)),
-        )
-    })
-    .separator()
-    .item({
-        let path = path.clone();
-        menu_row(
-            view,
-            if bookmarked {
-                IconName::BookmarkMinus
-            } else {
-                IconName::BookmarkPlus
-            },
-            if bookmarked {
-                language.text("Remove bookmark", "Fjern bokmerke")
-            } else {
-                language.text("Add bookmark", "Legg til bokmerke")
-            },
-            move |this, _, cx| {
-                if is_folder {
-                    this.toggle_folder_bookmark(path.clone(), cx)
-                } else {
-                    this.toggle_star(path.clone(), cx)
-                }
-            },
-        )
-    })
-    .item({
-        let path = path.clone();
-        menu_row(
-            view,
-            IconName::SquarePen,
-            language.text("Rename", "Gi nytt navn"),
-            move |this, window, cx| this.begin_tree_rename(path.clone(), window, cx),
-        )
-    })
-    .item({
-        let path = path.clone();
-        menu_row(
-            view,
-            IconName::FolderInput,
-            language.text("Move…", "Flytt…"),
-            move |this, window, cx| this.show_rename_dialog(path.clone(), window, cx),
-        )
-    })
-    .when(!is_folder, |menu| {
-        let path = path.clone();
-        menu.item(menu_row(
-            view,
-            IconName::CopyPlus,
-            language.text("Duplicate", "Dupliser"),
-            move |this, _, cx| this.duplicate_file(path.clone(), cx),
-        ))
-    })
-    // What goes to the clipboard is a group of its own.
-    .separator()
-    .item({
-        let path = path.clone();
-        menu_row(
-            view,
-            IconName::Link,
-            language.text("Copy path", "Kopier sti"),
-            move |this, _, cx| this.copy_rel_path(path.clone(), cx),
-        )
-    })
-    .item({
-        let path = path.clone();
-        menu_row(
-            view,
-            IconName::Brackets,
-            language.text("Copy wikilink", "Kopier wikilenke"),
-            move |this, _, cx| {
-                let target = this.vault_wikilink_target(&path, cx);
-                cx.write_to_clipboard(ClipboardItem::new_string(format!("[[{target}]]")));
-            },
-        )
-    })
-    .when(developer_tools, |menu| {
-        let (tools, terminal, agent) = (path.clone(), path.clone(), path.clone());
-        menu.separator()
-            .item(menu_row(
+    menu.accessibility_label(crate::native_path::name(&path))
+        .item({
+            let dir = dir.clone();
+            menu_row(
                 view,
-                IconName::MessageSquareQuote,
-                language.text("Ask agent about this", "Spør agenten om dette"),
+                IconName::FilePlus,
+                language.text("New note here", "Nytt notat her"),
+                move |this, window, cx| this.new_file_in(dir.clone(), window, cx),
+            )
+        })
+        .item(menu_row(
+            view,
+            IconName::LayoutDashboard,
+            language.text("New canvas here", "Nytt canvas her"),
+            move |this, window, cx| this.new_canvas_in(dir.clone(), window, cx),
+        ))
+        .when(is_folder, |menu| {
+            let path = path.clone();
+            menu.item(menu_row(
+                view,
+                IconName::LayoutTemplate,
+                language.text("Template for new notes…", "Mal for nye notater…"),
                 move |this, window, cx| {
-                    this.show_panel(Panel::Agent, cx);
-                    let panel = this.agent_panel.clone();
-                    let path = agent.clone();
-                    // Attaching a path reads the workspace to check the active vault.
-                    window.defer(cx, move |window, cx| {
-                        panel.update(cx, |panel, cx| {
-                            panel.add_context(path, cx);
-                            panel.focus_composer(window, cx);
-                        })
-                    });
+                    this.show_template_workflows(Some(path.clone()), window, cx)
                 },
             ))
-            .item(menu_row(
+        })
+        .separator()
+        .item(new_window_row(view, path.clone(), language))
+        .when(is_note(&path) && !is_folder, |menu| {
+            let path = path.clone();
+            menu.item(menu_row(
                 view,
-                IconName::Wrench,
-                language.text("Run tool here…", "Kjør verktøy her…"),
-                move |this, window, cx| this.open_tools_for(Some(tools.clone()), window, cx),
+                IconName::Waypoints,
+                language.text("Open local graph", "Åpne lokal graf"),
+                move |this, window, cx| this.open_local_graph_for(path.clone(), window, cx),
             ))
-            .when(is_folder, |menu| {
-                menu.item(menu_row(
+        })
+        .item({
+            let path = path.clone();
+            menu_row(
+                view,
+                IconName::ExternalLink,
+                language.text("Open in default app", "Åpne i standardappen"),
+                move |_, _, cx| crate::native_path::open_in_default_app(&path, cx),
+            )
+        })
+        .item({
+            let path = path.clone();
+            menu_row(
+                view,
+                IconName::FolderOpen,
+                if cfg!(target_os = "macos") {
+                    language.text("Reveal in Finder", "Vis i Finder")
+                } else if cfg!(windows) {
+                    language.text("Show in File Explorer", "Vis i Filutforsker")
+                } else {
+                    language.text("Show in file manager", "Vis i filbehandler")
+                },
+                move |_, _, cx| cx.reveal_path(crate::native_path::desktop(&path)),
+            )
+        })
+        .separator()
+        .item({
+            let path = path.clone();
+            menu_row(
+                view,
+                if bookmarked {
+                    IconName::BookmarkMinus
+                } else {
+                    IconName::BookmarkPlus
+                },
+                if bookmarked {
+                    language.text("Remove bookmark", "Fjern bokmerke")
+                } else {
+                    language.text("Add bookmark", "Legg til bokmerke")
+                },
+                move |this, _, cx| {
+                    if is_folder {
+                        this.toggle_folder_bookmark(path.clone(), cx)
+                    } else {
+                        this.toggle_star(path.clone(), cx)
+                    }
+                },
+            )
+        })
+        .item({
+            let path = path.clone();
+            menu_row(
+                view,
+                IconName::SquarePen,
+                language.text("Rename", "Gi nytt navn"),
+                move |this, window, cx| this.begin_tree_rename(path.clone(), window, cx),
+            )
+        })
+        .item({
+            let path = path.clone();
+            menu_row(
+                view,
+                IconName::FolderInput,
+                language.text("Move…", "Flytt…"),
+                move |this, window, cx| this.show_rename_dialog(path.clone(), window, cx),
+            )
+        })
+        .when(!is_folder, |menu| {
+            let path = path.clone();
+            menu.item(menu_row(
+                view,
+                IconName::CopyPlus,
+                language.text("Duplicate", "Dupliser"),
+                move |this, _, cx| this.duplicate_file(path.clone(), cx),
+            ))
+        })
+        // What goes to the clipboard is a group of its own.
+        .separator()
+        .item({
+            let path = path.clone();
+            menu_row(
+                view,
+                IconName::Link,
+                language.text("Copy path", "Kopier sti"),
+                move |this, _, cx| this.copy_rel_path(path.clone(), cx),
+            )
+        })
+        .item({
+            let path = path.clone();
+            menu_row(
+                view,
+                IconName::Brackets,
+                language.text("Copy wikilink", "Kopier wikilenke"),
+                move |this, _, cx| {
+                    let target = this.vault_wikilink_target(&path, cx);
+                    cx.write_to_clipboard(ClipboardItem::new_string(format!("[[{target}]]")));
+                },
+            )
+        })
+        .when(developer_tools, |menu| {
+            let (tools, terminal, agent) = (path.clone(), path.clone(), path.clone());
+            menu.separator()
+                .item(menu_row(
                     view,
-                    IconName::Terminal,
-                    language.text("Open terminal here", "Åpne terminal her"),
-                    move |this, window, cx| this.open_terminal_here(terminal.clone(), window, cx),
+                    IconName::MessageSquareQuote,
+                    language.text("Ask agent about this", "Spør agenten om dette"),
+                    move |this, window, cx| {
+                        this.show_panel(Panel::Agent, cx);
+                        let panel = this.agent_panel.clone();
+                        let path = agent.clone();
+                        // Attaching a path reads the workspace to check the active vault.
+                        window.defer(cx, move |window, cx| {
+                            panel.update(cx, |panel, cx| {
+                                panel.add_context(path, cx);
+                                panel.focus_composer(window, cx);
+                            })
+                        });
+                    },
                 ))
-            })
-    })
-    .separator()
-    .item(menu_row(
-        view,
-        IconName::Trash,
-        language.text("Move to trash…", "Flytt til papirkurven…"),
-        move |this, window, cx| this.show_delete_confirm(path.clone(), window, cx),
-    ))
+                .item(menu_row(
+                    view,
+                    IconName::Wrench,
+                    language.text("Run tool here…", "Kjør verktøy her…"),
+                    move |this, window, cx| this.open_tools_for(Some(tools.clone()), window, cx),
+                ))
+                .when(is_folder, |menu| {
+                    menu.item(menu_row(
+                        view,
+                        IconName::Terminal,
+                        language.text("Open terminal here", "Åpne terminal her"),
+                        move |this, window, cx| {
+                            this.open_terminal_here(terminal.clone(), window, cx)
+                        },
+                    ))
+                })
+        })
+        .separator()
+        .item(menu_row(
+            view,
+            IconName::Trash,
+            language.text("Move to trash…", "Flytt til papirkurven…"),
+            move |this, window, cx| this.show_delete_confirm(path.clone(), window, cx),
+        ))
 }
 
 #[cfg(test)]

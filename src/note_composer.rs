@@ -322,6 +322,33 @@ fn write_temporary(path: &Path, bytes: &[u8]) -> Result<PathBuf, ComposeError> {
     Err(ComposeError::TransactionFailed)
 }
 
+/// Whether `name` is one that `write_temporary` gives.
+pub(crate) fn is_temporary(name: &str) -> bool {
+    let number = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    name.strip_prefix('.')
+        .and_then(|name| name.strip_suffix(".tmp"))
+        .and_then(|name| name.rsplit_once(".rista-compose-"))
+        .is_some_and(|(name, numbers)| {
+            !name.is_empty() && numbers.split('-').count() == 3 && numbers.split('-').all(number)
+        })
+}
+
+/// Remove the temporary files a save left when it was cut off. Only that save
+/// would have used them: recovery has copies of its own in `.rista/composer`.
+/// Another device can be saving now, so a new one is left alone.
+pub(crate) fn remove_leftovers(files: &[PathBuf]) {
+    const DAY: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+    for path in files {
+        let old = fs::symlink_metadata(path).is_ok_and(|metadata| {
+            let age = metadata.modified().ok().and_then(|at| at.elapsed().ok());
+            metadata.is_file() && age.is_some_and(|age| age > DAY)
+        });
+        if old {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
 fn guarded_change(
     path: &Path,
     before: Option<&[u8]>,

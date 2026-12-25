@@ -291,6 +291,9 @@ pub struct Document {
     preview_line_offsets: Vec<usize>,
     pub(crate) preview_blocks: preview::Navigation,
     preview_locations: Vec<(usize, usize)>,
+    /// The line Preview was sent to, and where the page stood when the reader
+    /// last took hold of it.
+    preview_sent: Option<(usize, Option<gpui_kit::ListOffset>)>,
     mapped_preview: Option<gpui_kit::component::text::RenderedText>,
     _subscriptions: Vec<Subscription>,
     vim: VimState,
@@ -461,8 +464,12 @@ impl Document {
             state.set_value(content.clone(), window, cx);
             state
         });
-        let completion_menu =
-            crate::completion_menu::CompletionMenu::new(editor.clone(), window, cx);
+        let completion_menu = crate::completion_menu::CompletionMenu::new(
+            editor.clone(),
+            "source-editor",
+            window,
+            cx,
+        );
         *menu_slot.borrow_mut() = Some(completion_menu.downgrade());
         if !is_canvas {
             crate::pairs::follow(&editor, window, cx);
@@ -493,6 +500,7 @@ impl Document {
         let mut this = Self {
             preview_blocks: preview::navigation_blocks(&preview_text, &preview_line_offsets),
             preview_locations: Vec::new(),
+            preview_sent: None,
             mapped_preview: None,
             preview_line_offsets,
             is_canvas,
@@ -642,6 +650,17 @@ impl Document {
             {
                 window.prevent_default();
                 cx.stop_propagation();
+                return;
+            }
+            // With nothing to leave, Escape goes on to the rest of the window.
+            if event.keystroke.key == "escape"
+                && weak_document
+                    .update(cx, |document, cx| {
+                        document.vim.is_idle()
+                            && document.editor.read(cx).selected_range().is_empty()
+                    })
+                    .unwrap_or(false)
+            {
                 return;
             }
             let Ok(outcome) = weak_document.update(cx, |document, cx| {
@@ -1616,6 +1635,51 @@ impl Document {
         self.preview.update(cx, |preview, cx| {
             let _ = preview.reveal_range(start..start, cx);
         });
+        self.preview_sent = Some((line + 1, None));
+    }
+
+    /// Goes to a place Preview was at before, for the 1-based `line` there.
+    pub(crate) fn return_preview(&mut self, line: usize, top: gpui_kit::ListOffset, cx: &App) {
+        self.preview.read(cx).list_state().scroll_to(top);
+        self.preview_sent = Some((line, None));
+    }
+
+    pub(crate) fn preview_to_top(&mut self, cx: &App) {
+        self.preview
+            .read(cx)
+            .list_state()
+            .scroll_to(Default::default());
+        self.preview_sent = None;
+    }
+
+    /// The reader turns the wheel or presses a button or a key. The line
+    /// Preview was sent to counts until the page moves from here.
+    pub(crate) fn hold_preview(&mut self, cx: &App) {
+        let top = self.preview.read(cx).list_state().logical_scroll_top();
+        self.preview_sent = self
+            .preview_sent
+            .filter(|(_, held)| held.is_none_or(|held| held == top))
+            .map(|(line, _)| (line, Some(top)));
+    }
+
+    /// The 1-based line Preview is at: the one it was sent to, which need not
+    /// be at the top, or else the first on show, and at the end the last.
+    pub(crate) fn preview_line(&self, cx: &App) -> usize {
+        let list = self.preview.read(cx).list_state();
+        let top = list.logical_scroll_top();
+        if let Some((line, held)) = self.preview_sent {
+            if held.is_none_or(|held| held == top) {
+                return line;
+            }
+        }
+        let rows = &self.preview_blocks.rows;
+        let at_end = list.is_scrolled_to_end() == Some(true) && top.item_ix > 0;
+        let line = if at_end {
+            rows.last()
+        } else {
+            rows.get(top.item_ix)
+        };
+        line.copied().unwrap_or(1)
     }
 
     pub fn follow_source_scroll(&mut self, cx: &mut Context<Self>) {

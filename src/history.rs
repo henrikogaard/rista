@@ -5,15 +5,23 @@
 //! - `trash/<epoch>--<name>` — files "deleted" from the tree land here;
 //!   `trash/index.json` records the original path so they can be restored.
 //!
+//! The folder can be shared. When two devices write the same name, a sync
+//! service keeps both files and adds to the name of one of them.
+//!
 //! `.rista` is dot-prefixed, so the vault tree never shows it.
 
+use crate::external_file::{self, State};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use unicode_normalization::UnicodeNormalization;
 
 const MAX_SNAPSHOTS: usize = 30;
 const INDEX_NAME: &str = "index.json";
+/// More copies of the index than any sync service leaves behind.
+const MAX_INDEXES: usize = 100;
 
 fn meta_dir(root: &Path) -> PathBuf {
     root.join(".rista")
@@ -208,10 +216,18 @@ fn prune(dir: &Path) {
     }
 }
 
+/// The time and number in `<epoch>.md` and `<epoch>-<number>.md`, also with
+/// what a sync service adds, as in `<epoch>.sync-conflict-….md` and `<epoch> 2.md`.
 fn snapshot_stamp(name: &OsStr) -> Option<(u64, u64)> {
+    let digits = |text: &str| text.bytes().take_while(u8::is_ascii_digit).count();
     let stem = name.to_str()?.strip_suffix(".md")?;
-    let (timestamp, suffix) = stem.split_once('-').unwrap_or((stem, "0"));
-    Some((timestamp.parse().ok()?, suffix.parse().ok()?))
+    let (timestamp, rest) = stem.split_at(digits(stem));
+    let (suffix, added) = match rest.strip_prefix('-').map(|rest| (rest, digits(rest))) {
+        Some((rest, end)) if end > 0 => rest.split_at(end),
+        _ => ("0", rest),
+    };
+    (!added.starts_with(char::is_alphanumeric))
+        .then_some((timestamp.parse().ok()?, suffix.parse().ok()?))
 }
 
 /// Snapshots for `path`, newest first: `(epoch, file)`.
@@ -480,50 +496,185 @@ fn move_to_trash_at(root: &Path, path: &Path, stamp: u64) -> io::Result<String> 
     Ok(trashed)
 }
 
-/// Where a deleted file waits. `trashed` is its name in the trash index.
+/// Where a deleted file waits. `trashed` is its name in the trash.
 pub fn trashed_path(root: &Path, trashed: &str) -> PathBuf {
     trash_dir(root).join(trashed)
 }
 
-/// The index travels with the vault, so a name in it may point elsewhere.
-fn is_in_trash(trashed: &str) -> bool {
-    let mut parts = Path::new(trashed).components();
-    matches!(parts.next(), Some(std::path::Component::Normal(_))) && parts.next().is_none()
+/// When a file went to the trash, by its name there.
+pub(crate) fn deleted_at(trashed: &str) -> Option<i64> {
+    // The Composer puts more numbers after the time.
+    trashed.split_once("--")?.0.split('-').next()?.parse().ok()
 }
 
-/// Trash contents in deletion order, oldest first.
+/// The name a file had before it went to the trash.
+fn name_before(trashed: &str) -> Option<&str> {
+    deleted_at(trashed)?;
+    Some(trashed.split_once("--")?.1)
+}
+
+/// The index travels with the vault, so a path in it may point elsewhere.
+fn is_in_vault(original: &str) -> bool {
+    use std::path::Component::{ParentDir, Prefix};
+    let path = Path::new(original);
+    path.file_name().is_some()
+        && !path.has_root()
+        && !path
+            .components()
+            .any(|part| matches!(part, ParentDir | Prefix(_)))
+}
+
+/// A sync service may spell the letters of a name another way than its index.
+fn spelled(name: &str) -> String {
+    name.nfc().collect()
+}
+
+/// What is in the trash folder.
+#[derive(Default)]
+struct Trash {
+    /// The files that an index names, with their place from the first one.
+    named: Vec<TrashEntry>,
+    /// The others, each with its own name in the vault's root as its place.
+    unnamed: Vec<TrashEntry>,
+    /// An index that could not be read now, and may name the others.
+    unread: Option<State>,
+}
+
+/// Trash contents in deletion order, oldest first: every file in the folder.
 pub fn trash_entries(root: &Path) -> Vec<TrashEntry> {
-    read_index(root)
-        .unwrap_or_default()
-        .0
+    let trash = read_trash(root);
+    let mut entries = [trash.named, trash.unnamed].concat();
+    entries.sort_by(|a, b| {
+        let key = |entry: &TrashEntry| deleted_at(&entry.trashed);
+        key(a).cmp(&key(b)).then_with(|| a.trashed.cmp(&b.trashed))
+    });
+    entries
+}
+
+fn read_trash(root: &Path) -> Trash {
+    let trash = trash_dir(root);
+    let inside = root
+        .canonicalize()
+        .and_then(|root| Ok(trash.canonicalize()?.starts_with(root)));
+    let mut found = Trash::default();
+    if !inside.unwrap_or(false) {
+        return found;
+    }
+    let is_index = |name: &str| name.starts_with("index") && name.ends_with(".json");
+    let mut files = HashMap::new();
+    let mut indexes = Vec::new();
+    for entry in std::fs::read_dir(&trash).into_iter().flatten().flatten() {
+        let (Ok(kind), Ok(name)) = (entry.file_type(), entry.file_name().into_string()) else {
+            continue;
+        };
+        // iCloud Drive can give an index that is not downloaded another name.
+        let index = external_file::logical_path(Path::new(&name));
+        let index = index.as_deref().and_then(Path::to_str);
+        if let Some(index) = index.filter(|index| is_index(index)) {
+            indexes.push((index != INDEX_NAME, index.to_owned()));
+        }
+        // What a sync service has not finished writing.
+        if name.starts_with(['.', '~']) {
+            continue;
+        }
+        if kind.is_file() && is_index(&name) {
+            indexes.push((name != INDEX_NAME, name));
+        } else if kind.is_file() || kind.is_dir() {
+            files.insert(name, kind.is_dir());
+        }
+    }
+    indexes.sort();
+    let mut lines = Vec::new();
+    let mut room = crate::note_composer::MAX_TOTAL_BYTES as u64;
+    for (_, name) in indexes.into_iter().take(MAX_INDEXES) {
+        let path = trash.join(name);
+        if let Some(state) = external_file::state(&path) {
+            found.unread.get_or_insert(state);
+            continue;
+        }
+        let size = std::fs::symlink_metadata(&path).map_or(u64::MAX, |meta| meta.len());
+        if size > room {
+            continue;
+        }
+        room -= size;
+        let Ok(index) = std::fs::read(&path) else {
+            found.unread.get_or_insert(State::Unavailable);
+            continue;
+        };
+        lines.extend(serde_json::from_slice::<Vec<TrashEntry>>(&index).unwrap_or_default());
+    }
+    found.named = take_named(&mut files, lines);
+    for (trashed, is_dir) in files {
+        let name = name_before(&trashed);
+        // Rísta gives every folder in the trash its time.
+        if is_dir && name.is_none() {
+            continue;
+        }
+        let original = name.filter(|name| is_in_vault(name)).unwrap_or(&trashed);
+        found.unnamed.push(TrashEntry {
+            original: original.to_owned(),
+            trashed,
+        });
+    }
+    found
+}
+
+/// Takes the files that the lines of an index name out of `files`.
+///
+/// Some disks keep two files whose names differ only in how the letters are
+/// spelled. So a line means the file with exactly its name, and one that is
+/// spelled another way only when no other file could be meant.
+fn take_named(files: &mut HashMap<String, bool>, lines: Vec<TrashEntry>) -> Vec<TrashEntry> {
+    let mut only = HashMap::new();
+    for name in files.keys() {
+        only.entry(spelled(name))
+            .and_modify(|only| *only = None)
+            .or_insert_with(|| Some(name.clone()));
+    }
+    let (exact, others): (Vec<_>, Vec<_>) = lines
         .into_iter()
-        .filter(|e| is_in_trash(&e.trashed) && trashed_path(root, &e.trashed).exists())
-        .collect()
+        .filter(|line| is_in_vault(&line.original))
+        .partition(|line| files.contains_key(&line.trashed));
+    let mut named = Vec::new();
+    for line in exact.into_iter().chain(others) {
+        let trashed = if files.contains_key(&line.trashed) {
+            Some(line.trashed)
+        } else {
+            only.get(&spelled(&line.trashed)).cloned().flatten()
+        };
+        // The first line about a file decides.
+        if let Some(trashed) = trashed.filter(|name| files.remove(name).is_some()) {
+            named.push(TrashEntry {
+                trashed,
+                original: line.original,
+            });
+        }
+    }
+    named
 }
 
 /// Restore a trashed entry to its original vault-relative path.
 pub fn restore(root: &Path, trashed_name: &str) -> io::Result<()> {
-    let (mut index, previous) = read_index(root)?;
-    let Some(ix) = index.iter().position(|e| e.trashed == trashed_name) else {
-        return Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            "not in trash index",
-        ));
-    };
-    let entry = index.remove(ix);
-    let relative = Path::new(&entry.original);
-    if relative.has_root()
-        || relative.components().any(|component| {
-            matches!(
-                component,
-                std::path::Component::ParentDir | std::path::Component::Prefix(_)
-            )
-        })
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "trash index contains an unsafe path",
-        ));
+    let found = read_trash(root);
+    let known = found.named.len();
+    let wanted = spelled(trashed_name);
+    let mut alike: Vec<(usize, TrashEntry)> = found
+        .named
+        .into_iter()
+        .chain(found.unnamed)
+        .enumerate()
+        .filter(|(_, entry)| spelled(&entry.trashed) == wanted)
+        .collect();
+    let alone = alike.len() == 1;
+    let (place, entry) = alike
+        .iter()
+        .position(|(_, entry)| entry.trashed == trashed_name)
+        .or(alone.then_some(0))
+        .map(|at| alike.swap_remove(at))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "not in the trash"))?;
+    // Where it was may be known, and only not here yet.
+    if let Some(state) = found.unread.filter(|_| place >= known) {
+        return Err(state.error());
     }
     let target = root.join(&entry.original);
     if let Some(parent) = target.parent() {
@@ -538,7 +689,18 @@ pub fn restore(root: &Path, trashed_name: &str) -> io::Result<()> {
         ));
     }
     crate::explorer::move_entry(root, &source, &target)?;
-    write_index(root, previous, &index)
+    // The file is back. A line about one that is gone is passed over, so only
+    // the index Rísta writes is tidied, when it can be.
+    if let Ok((mut index, previous)) = read_index(root) {
+        let before = index.len();
+        index.retain(|line| {
+            line.trashed != entry.trashed && !(alone && spelled(&line.trashed) == wanted)
+        });
+        if index.len() < before {
+            let _ = write_index(root, previous, &index);
+        }
+    }
+    Ok(())
 }
 
 /// `1728123456` → `"2026-10-04 17:30"`.
@@ -683,6 +845,243 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
+    fn originals(root: &Path) -> Vec<String> {
+        let entries = trash_entries(root).into_iter();
+        entries.map(|entry| entry.original).collect()
+    }
+
+    /// Two devices each wrote the index, and a sync service kept them all.
+    #[test]
+    fn every_file_in_the_trash_is_listed_and_restored() {
+        let root = temp_vault();
+        let trash = trash_dir(&root);
+        std::fs::create_dir_all(trash.join("170--Old trips")).unwrap();
+        let entry = |trashed: &str, original: &str| TrashEntry {
+            trashed: trashed.into(),
+            original: original.into(),
+        };
+        let indexes = [
+            (INDEX_NAME, entry("100--Log.md", "Trips/Log.md")),
+            (
+                "index.sync-conflict-20261224-144130-TIHBGER.json",
+                entry("110--Blå.md", "Trips/Blå.md"),
+            ),
+            (
+                "index (Kari's conflicted copy 2026-12-24).json",
+                entry("120--Log.md", "Work/Log.md"),
+            ),
+            ("index 2.json", entry("130--Map.png", "Map.png")),
+        ];
+        for (name, named) in indexes {
+            // The index Rísta writes knows best.
+            let entries = [named, entry("100--Log.md", "Elsewhere.md")];
+            let json = serde_json::to_vec(&entries).unwrap();
+            std::fs::write(trash.join(name), json).unwrap();
+        }
+        // Syncthing on a Mac takes the ring off the letter.
+        let blue = "110--Blå.md".nfd().collect::<String>();
+        for file in [
+            "100--Log.md",
+            &blue,
+            "120--Log.md",
+            "130--Map.png",
+            "140--Nobody's.md",
+            "150-52-3-0--Merged.md",
+            "160-Unnamed.md",
+            ".syncthing.180--Log.md.tmp",
+            ".~180--Log.md",
+            "~syncthing~180--Log.md.tmp",
+        ] {
+            std::fs::write(trash.join(file), file).unwrap();
+        }
+        let places = [
+            "Trips/Log.md",
+            "Trips/Blå.md",
+            "Work/Log.md",
+            "Map.png",
+            "Nobody's.md",
+            "Merged.md",
+            "Old trips",
+        ];
+        // One without a time comes first.
+        let places = [&["160-Unnamed.md"], &places[..]].concat();
+        assert_eq!(originals(&root), places);
+        for (entry, place) in trash_entries(&root).into_iter().zip(places) {
+            restore(&root, &entry.trashed).unwrap();
+            let back = root.join(place);
+            assert!(back.is_dir() || std::fs::read_to_string(back).unwrap() == entry.trashed);
+        }
+        assert!(trash_entries(&root).is_empty());
+        assert!(read_index(&root).unwrap().0.is_empty());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Linux and Windows keep both spellings of a name as two files.
+    #[test]
+    fn two_spellings_of_a_name_in_the_trash_stay_two_files() {
+        let (composed, decomposed) = ("100--Caf\u{e9}.md", "100--Cafe\u{301}.md");
+        let line = |trashed: &str, original: &str| TrashEntry {
+            trashed: trashed.into(),
+            original: original.into(),
+        };
+        let join = |files: &[&str], lines: &[TrashEntry]| {
+            let mut files = files.iter().map(|name| (name.to_string(), false)).collect();
+            let mut named: Vec<_> = take_named(&mut files, lines.to_vec())
+                .into_iter()
+                .map(|entry| (entry.trashed, entry.original))
+                .collect();
+            named.sort();
+            let mut left: Vec<_> = files.into_keys().collect();
+            left.sort();
+            (named, left)
+        };
+        let pair = |trashed: &str, original: &str| (trashed.to_owned(), original.to_owned());
+        let lines = [line(composed, "a/1.md"), line(decomposed, "b/2.md")];
+        let reversed = [lines[1].clone(), lines[0].clone()];
+        for lines in [&lines, &reversed] {
+            // Each line means its own file, whichever comes first.
+            let both = vec![pair(decomposed, "b/2.md"), pair(composed, "a/1.md")];
+            assert_eq!(join(&[composed, decomposed], lines), (both, vec![]));
+            // One of them is gone, and its line is still there.
+            let first = vec![pair(composed, "a/1.md")];
+            assert_eq!(join(&[composed], lines), (first, vec![]));
+        }
+        // A sync service changed the only file, so the line means that one.
+        let changed = vec![pair(decomposed, "a/1.md")];
+        assert_eq!(join(&[decomposed], &lines[..1]), (changed, vec![]));
+        // A line said twice does not take the other file.
+        let twice = [lines[0].clone(), lines[0].clone()];
+        let first = vec![pair(composed, "a/1.md")];
+        let left = vec![decomposed.to_owned()];
+        assert_eq!(join(&[composed, decomposed], &twice), (first, left));
+
+        let root = temp_vault();
+        std::fs::create_dir_all(trash_dir(&root)).unwrap();
+        std::fs::write(trash_dir(&root).join(composed), "first").unwrap();
+        std::fs::write(trash_dir(&root).join(decomposed), "second").unwrap();
+        // A Mac has one file for both names.
+        if std::fs::read_dir(trash_dir(&root)).unwrap().count() == 2 {
+            write_index(&root, None, &lines).unwrap();
+            assert_eq!(trash_entries(&root).len(), 2);
+            restore(&root, decomposed).unwrap();
+            assert_eq!(std::fs::read(root.join("b/2.md")).unwrap(), b"second");
+            let left = trash_entries(&root);
+            assert_eq!(left.len(), 1);
+            assert_eq!(left[0].original, "a/1.md");
+            restore(&root, &left[0].trashed).unwrap();
+            assert_eq!(std::fs::read(root.join("a/1.md")).unwrap(), b"first");
+            assert!(read_index(&root).unwrap().0.is_empty());
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_trash_without_a_readable_index_overwrites_nothing() {
+        let root = temp_vault();
+        std::fs::create_dir_all(trash_dir(&root)).unwrap();
+        std::fs::write(index_path(&root), "{").unwrap();
+        // Too large to be read. The file it names is listed all the same.
+        let named = r#"[{"trashed": "101--Plan.md", "original": "Work/Plan.md"}]"#;
+        let large = " ".repeat(crate::note_composer::MAX_TOTAL_BYTES) + named;
+        std::fs::write(trash_dir(&root).join("index 2.json"), large).unwrap();
+        for file in ["100--Log.md", "101--Plan.md"] {
+            std::fs::write(trash_dir(&root).join(file), "deleted").unwrap();
+        }
+        std::fs::write(root.join("Log.md"), "new").unwrap();
+        assert_eq!(originals(&root), ["Log.md", "Plan.md"]);
+        assert!(restore(&root, "100--Log.md").is_err());
+        assert_eq!(std::fs::read_to_string(root.join("Log.md")).unwrap(), "new");
+        assert_eq!(originals(&root), ["Log.md", "Plan.md"]);
+        restore(&root, "101--Plan.md").unwrap();
+        assert_eq!(originals(&root), ["Log.md"]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// iCloud Drive took the index off this Mac, or part of what it knows.
+    #[test]
+    fn a_file_is_not_restored_to_a_guessed_place() {
+        let root = temp_vault();
+        let note = root.join("Trips/Log.md");
+        std::fs::create_dir_all(note.parent().unwrap()).unwrap();
+        std::fs::write(&note, "deleted").unwrap();
+        let trashed = move_to_trash(&root, &note).unwrap();
+        let trash = trash_dir(&root);
+        for index in [INDEX_NAME, "index 2.json"] {
+            let (index, away) = (trash.join(index), root.join("away"));
+            if index != index_path(&root) {
+                std::fs::rename(index_path(&root), &index).unwrap();
+            }
+            let marker = crate::external_file::marker_path(&index).unwrap();
+            std::fs::rename(&index, &away).unwrap();
+            std::fs::write(&marker, "pending").unwrap();
+            // It is listed, and stays until its place is known.
+            assert_eq!(originals(&root), ["Log.md"]);
+            let error = restore(&root, &trashed).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+            assert!(trash.join(&trashed).is_file() && !root.join("Log.md").exists());
+            // One that a readable index names does not have to wait.
+            let named = r#"[{"trashed": "1--Map.md", "original": "Work/Map.md"}]"#;
+            std::fs::write(trash.join("index 3.json"), named).unwrap();
+            std::fs::write(trash.join("1--Map.md"), "deleted").unwrap();
+            std::fs::create_dir_all(root.join("Work")).unwrap();
+            restore(&root, "1--Map.md").unwrap();
+            std::fs::remove_file(root.join("Work/Map.md")).unwrap();
+            std::fs::remove_file(marker).unwrap();
+            std::fs::rename(&away, &index).unwrap();
+            assert_eq!(originals(&root), ["Trips/Log.md"]);
+        }
+        restore(&root, &trashed).unwrap();
+        assert_eq!(std::fs::read_to_string(note).unwrap(), "deleted");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn no_index_leads_out_of_the_vault() {
+        use std::os::unix::fs::symlink;
+        let (root, outside) = (temp_vault(), temp_vault());
+        let trash = trash_dir(&root);
+        std::fs::create_dir_all(&trash).unwrap();
+        let secret = outside.join("100--Secret.md");
+        std::fs::write(&secret, "secret").unwrap();
+        symlink(&secret, trash.join("100--Link.md")).unwrap();
+        let index = |trashed: &str, original: &str| {
+            format!(r#"[{{"trashed": "{trashed}", "original": "{original}"}}]"#)
+        };
+        for (copy, original) in ["../Out.md", "/Out.md", "a/../../Out.md", ""]
+            .into_iter()
+            .enumerate()
+        {
+            std::fs::write(trash.join(format!("20{copy}--Log {copy}.md")), "x").unwrap();
+            let name = format!("20{copy}--Log {copy}.md");
+            let json = index(&name, original);
+            std::fs::write(trash.join(format!("index {copy}.json")), json).unwrap();
+        }
+        let json = index(secret.to_str().unwrap(), "Secret.md");
+        std::fs::write(trash.join("index 8.json"), json).unwrap();
+        // An index that is a link is not read.
+        let linked = outside.join("linked.json");
+        std::fs::write(&linked, index("200--Log 0.md", "Linked.md")).unwrap();
+        symlink(&linked, trash.join("index 9.json")).unwrap();
+        std::fs::write(trash.join("210--.."), "x").unwrap();
+        let logs = ["Log 0.md", "Log 1.md", "Log 2.md", "Log 3.md", "210--.."];
+        assert_eq!(originals(&root), logs);
+        for entry in trash_entries(&root) {
+            restore(&root, &entry.trashed).unwrap();
+            assert!(root.join(entry.original).is_file());
+        }
+        assert!(restore(&root, "100--Link.md").is_err());
+
+        // Nor is a trash that lies somewhere else.
+        std::fs::remove_dir_all(&trash).unwrap();
+        symlink(&outside, &trash).unwrap();
+        assert!(trash_entries(&root).is_empty());
+        assert!(restore(&root, "100--Secret.md").is_err());
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 2);
+        std::fs::remove_dir_all(root).unwrap();
+        std::fs::remove_dir_all(outside).unwrap();
+    }
+
     #[test]
     fn trashing_same_name_repeatedly_does_not_wait_for_the_clock() {
         let root = temp_vault();
@@ -741,6 +1140,47 @@ mod tests {
         assert_eq!(paths, ["100-10.md", "100-2.md", "100.md", "99.md"]);
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Two devices saved in the same second, and a sync service kept both.
+    #[test]
+    fn a_version_from_another_device_is_listed_and_counted() {
+        let root = temp_vault();
+        let note = root.join("note.md");
+        std::fs::write(&note, "now").unwrap();
+        let history = root.join(".rista/history/note");
+        std::fs::create_dir_all(&history).unwrap();
+        let names = |root: &Path| {
+            let versions = snapshots(root, &note).into_iter();
+            versions
+                .map(|(_, path)| path.file_name().unwrap().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+        };
+        let theirs = [
+            "104-1 2.md",
+            "103 (Kari's conflicted copy 2026-12-24).md",
+            "102-DESKTOP.md",
+            "101-1.sync-conflict-20261224-143141-TIHBGER.md",
+            "100.sync-conflict-20261224-143141-TIHBGER.md",
+        ];
+        let others = [".syncthing.105.md.tmp", "105x.md", "105.txt", "note.md"];
+        for name in theirs.iter().chain(&others) {
+            std::fs::write(history.join(name), "theirs").unwrap();
+        }
+        assert_eq!(names(&root), theirs);
+
+        // They are among the versions that are kept, and the oldest go first.
+        for time in 200..229 {
+            std::fs::write(history.join(format!("{time}.md")), "mine").unwrap();
+        }
+        snapshot_before_write_checked(&root, &note, b"now", b"next").unwrap();
+        let kept = names(&root);
+        assert_eq!(kept.len(), MAX_SNAPSHOTS);
+        assert_eq!(kept.last().unwrap(), "200.md");
+        for name in others {
+            assert!(history.join(name).exists(), "{name}");
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

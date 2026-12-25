@@ -1,5 +1,6 @@
 //! What a start brings back, and what it keeps for the next one.
 use super::*;
+use crate::headless::press;
 use crate::windows::{open_paths_checked, quit};
 
 /// The tabs, the one in front, the folder page and the panes of a window.
@@ -19,7 +20,7 @@ fn a_run(
     cx: &mut TestAppContext,
 ) -> (Vec<String>, Saved) {
     start(&Settings::load(), cx);
-    cx.update(|cx| open_paths_checked(Vec::new(), cx)).unwrap();
+    in_turn(cx, async |cx| open_paths_checked(Vec::new(), cx).await).unwrap();
     cx.run_until_parked();
     let record = cx.read(records)[0].clone();
     let notes = notes(&record, cx);
@@ -59,8 +60,8 @@ fn untouched(cx: &mut TestAppContext) -> (Vec<String>, Saved) {
 /// As from the file manager.
 fn open(path: &Path) -> impl FnOnce(&WindowRecord, &mut TestAppContext) + '_ {
     move |_, cx| {
-        cx.update(|cx| open_paths_checked(vec![path.to_path_buf()], cx))
-            .unwrap()
+        let paths = vec![path.to_path_buf()];
+        in_turn(cx, async |cx| open_paths_checked(paths, cx).await).unwrap()
     }
 }
 
@@ -214,6 +215,70 @@ fn tabs_wait_for_a_vault_that_is_away(cx: &mut TestAppContext) {
     }
 }
 
+/// Not a word about the tabs: it is the folder that is gone.
+#[gpui_kit::test]
+fn a_vault_that_is_away_is_named_when_rista_starts(cx: &mut TestAppContext) {
+    use crate::settings::Language;
+    let (_disk, disk) = vault("");
+    let (root, away) = (disk.join("Vault"), disk.join("Away"));
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("Note.md"), "Text.\n").unwrap();
+    let folder = crate::dialogs::shown_path(&root, None);
+    assert!(folder.ends_with("Vault"), "{folder}");
+    three_tabs(&root, cx);
+    let tabs = names(vec!["Note.md", "Third.md", "Second.md"]);
+    moved(&root, &away);
+    for (language, said) in [
+        (
+            Language::English,
+            format!("Folder missing: {folder}. Choose Open vault to locate it."),
+        ),
+        (
+            Language::Norwegian,
+            format!("Finner ikke mappen {folder}. Velg Åpne hvelv for å finne den."),
+        ),
+    ] {
+        let mut settings = Settings::load();
+        settings.language = language;
+        settings.save();
+        assert_eq!(told(cx), (Some(said), vec![], tabs.clone()));
+    }
+    moved(&away, &root);
+    assert_eq!(told(cx), (None, tabs.clone(), tabs));
+}
+
+/// What is missing beside the folder is told at once, and what is missing in
+/// it when it is back, however long that takes.
+#[gpui_kit::test]
+fn a_missing_tab_is_told_also_when_the_vault_was_away(cx: &mut TestAppContext) {
+    let (_disk, disk) = vault("");
+    let (root, away) = (disk.join("Vault"), disk.join("Away"));
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("Note.md"), "Text.\n").unwrap();
+    let (_elsewhere, far) = note_elsewhere();
+    three_tabs(&root, cx);
+    a_run(open(&far), cx);
+    std::fs::remove_file(root.join("Third.md")).unwrap();
+    std::fs::remove_file(&far).unwrap();
+    moved(&root, &away);
+    let folder = crate::dialogs::shown_path(&root, None);
+    let folder = format!("Folder missing: {folder}. Choose Open vault to locate it.");
+    for start in 1..=11 {
+        // On one card: a second one could be gone before it was seen.
+        let said = match start {
+            1 => format!("{folder} {MISSING}"),
+            _ => folder.clone(),
+        };
+        assert_eq!(told(cx).0, Some(said), "{start}");
+    }
+    moved(&away, &root);
+    for said in [Some(MISSING.to_owned()), None] {
+        let shown = names(vec!["Note.md", "Second.md"]);
+        let kept = names(vec!["Note.md", "Third.md", "Second.md"]);
+        assert_eq!(told(cx), (said, shown, kept));
+    }
+}
+
 /// A sync service has brought one new note, and the person works in it. What
 /// they open and close leaves the tabs that wait alone.
 #[gpui_kit::test]
@@ -303,7 +368,7 @@ fn a_window_that_is_opened_again_is_no_start(cx: &mut TestAppContext) {
             if again == 0 {
                 moved(&far, &far.with_extension("gone"));
             }
-            cx.update(|cx| open_paths_checked(Vec::new(), cx)).unwrap();
+            in_turn(cx, async |cx| open_paths_checked(Vec::new(), cx).await).unwrap();
             cx.run_until_parked();
             let record = cx.read(records)[0].clone();
             window = record.window;
@@ -519,7 +584,44 @@ fn a_vault_that_is_opened_again_brings_its_tabs(cx: &mut TestAppContext) {
     assert_eq!(panes(&saved), expected);
 }
 
-/// The vault was there all the time, so opening it starts afresh as before.
+/// Its folder got a new name or place, and the person opens it there.
+#[gpui_kit::test]
+fn a_vault_that_was_moved_brings_its_tabs_along(cx: &mut TestAppContext) {
+    let (_disk, disk) = vault("");
+    let (root, new) = (disk.join("Vault"), disk.join("New"));
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("Note.md"), "Text.\n").unwrap();
+    let (_other, other) = vault("Text.\n");
+    let before = three_tabs(&root, cx);
+    let all = names(vec!["Note.md", "Third.md", "Second.md"]);
+    moved(&root, &new);
+    let find = |record: &WindowRecord, cx: &mut TestAppContext| {
+        assert!(card(record, cx).unwrap().starts_with("Folder missing: "));
+        pick(&new, record, cx);
+        assert_eq!((card(record, cx), notes(record, cx)), (None, all.clone()));
+    };
+    let (_, saved) = a_run(find, cx);
+    assert_eq!(
+        (panes(&saved), front(&saved)),
+        (panes(&before), front(&before))
+    );
+    assert!(saved.0.iter().all(|tab| Path::new(tab).starts_with(&new)));
+    assert_eq!(untouched(cx), (all, saved));
+
+    // Another vault has a note with the same name, and is not that one.
+    moved(&new, &root);
+    let switch = |record: &WindowRecord, cx: &mut TestAppContext| {
+        pick(&other, record, cx);
+        let folder = crate::dialogs::shown_path(&new, None);
+        let said = format!(
+            "The saved tabs from {folder} are closed. Some of their files are not in this folder."
+        );
+        assert_eq!((card(record, cx), notes(record, cx)), (Some(said), vec![]));
+    };
+    assert_eq!(a_run(switch, cx).1 .0, [""; 0]);
+}
+
+/// The vault was there all the time, so nothing waited for it.
 #[gpui_kit::test]
 fn a_vault_that_is_open_already_brings_no_closed_tabs_back(cx: &mut TestAppContext) {
     let (_folder, root) = vault("Text.\n");
@@ -536,9 +638,126 @@ fn a_vault_that_is_open_already_brings_no_closed_tabs_back(cx: &mut TestAppConte
             cx.run_until_parked();
         }
         pick(&root, record, cx);
-        assert_eq!(notes(record, cx), [""; 0]);
+        assert_eq!(notes(record, cx), ["Fourth.md", "Fifth.md"]);
     };
-    assert_eq!(a_run(used, cx).1 .0, [""; 0]);
+    a_run(used, cx);
+    assert_eq!(untouched(cx).0, ["Fourth.md", "Fifth.md"]);
+}
+
+/// Chosen once more, by hand or from outside.
+#[gpui_kit::test]
+fn a_vault_that_is_open_stays_as_it_is(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Text.\n");
+    std::fs::write(root.join("Second.md"), "Text.\n").unwrap();
+    start(&Settings::default(), cx);
+    let open_vault = Open::new(&root, cx);
+    let record = &open_vault.record;
+    open_vault.update(cx, |ws, window, cx| {
+        ws.open_document_new_tab(root.join("Second.md"), window, cx);
+        #[cfg(unix)]
+        {
+            let args = ["-c".to_owned(), "sleep 60".to_owned()];
+            let session = crate::terminal_session::Session::spawn("/bin/sh", &args, &root).unwrap();
+            let settings = ws.settings.clone();
+            let terminal = cx.new(|cx| crate::terminal::Terminal::new(session, &settings, cx));
+            ws.terminals.push(crate::app::tools_panel::TerminalTab {
+                id: 1,
+                terminal,
+                name: "sh".into(),
+                cwd: root.clone(),
+            });
+        }
+        ws.terminal_visible = true;
+    });
+    let state = |cx: &mut TestAppContext| {
+        let tabs = notes(record, cx);
+        let terminals = open_vault.workspace.read_with(cx, |ws, _| {
+            (ws.terminals.len(), ws.terminal_visible, ws.folder.is_some())
+        });
+        (tabs, terminals)
+    };
+    let before = state(cx);
+    assert_eq!(before.0, ["Note.md", "Second.md"]);
+    let recent = |record: &WindowRecord, cx: &mut TestAppContext| {
+        open_vault.update(cx, |ws, window, cx| ws.show_recent_vaults(window, cx));
+        frames(&open_vault, cx);
+        press(record.window, "enter", cx);
+        assert!(!open_vault.update(cx, |_, window, cx| window.has_active_dialog(cx)));
+    };
+    let picked = |record: &WindowRecord, cx: &mut TestAppContext| pick(&root, record, cx);
+    let outside = |record: &WindowRecord, cx: &mut TestAppContext| open(&root)(record, cx);
+    #[cfg(unix)]
+    let (_links, link) = {
+        let links = tempfile::tempdir().unwrap();
+        let link = links.path().join("Vault");
+        std::os::unix::fs::symlink(&root, &link).unwrap();
+        (links, link)
+    };
+    #[cfg(unix)]
+    let linked = |record: &WindowRecord, cx: &mut TestAppContext| open(&link)(record, cx);
+    let ways: &[Act] = &[
+        &recent,
+        &picked,
+        &outside,
+        #[cfg(unix)]
+        &linked,
+    ];
+    for (way, choose) in ways.iter().enumerate() {
+        // Nobody told of this one while the folder was away.
+        let new = root.join(format!("New {way}.md"));
+        std::fs::write(&new, "Text.\n").unwrap();
+        choose(record, cx);
+        assert_eq!(state(cx), before, "{way}");
+        assert_eq!(card(record, cx), None, "{way}");
+        let listed = open_vault
+            .workspace
+            .read_with(cx, |ws, cx| ws.vault.read(cx).contains_file(&new));
+        assert!(listed, "{way}");
+    }
+    // Quick open is not in the way of the vault it is for.
+    open_vault.update(cx, |ws, window, cx| {
+        ws.open_quick_for(String::new(), window, cx)
+    });
+    open(&root)(record, cx);
+    assert!(open_vault.update(cx, |_, window, cx| window.has_active_dialog(cx)));
+}
+
+/// Its folder got a new place, or a name in other letters, while it was open.
+/// The old path can still lead there, and the vault is opened at the new one.
+#[gpui_kit::test]
+fn a_vault_that_moved_while_it_was_open_opens_at_its_new_place(cx: &mut TestAppContext) {
+    start(&Settings::default(), cx);
+    let picked = |path: &Path, record: &WindowRecord, cx: &mut TestAppContext| {
+        pick(path, record, cx);
+    };
+    let outside = |path: &Path, record: &WindowRecord, cx: &mut TestAppContext| {
+        open(path)(record, cx);
+    };
+    let ways: [&dyn Fn(&Path, &WindowRecord, &mut TestAppContext); 2] = [&picked, &outside];
+    for choose in ways {
+        for new in ["VAULT", "Moved"] {
+            let (_disk, disk) = vault("");
+            let (root, new) = (disk.join("Vault"), disk.join(new));
+            std::fs::create_dir(&root).unwrap();
+            std::fs::write(root.join("Note.md"), "Text.\n").unwrap();
+            let record = &Open::new(&root, cx).record;
+            moved(&root, &new);
+            #[cfg(unix)]
+            if new.ends_with("Moved") {
+                std::os::unix::fs::symlink(&new, &root).unwrap();
+            }
+            choose(&new, record, cx);
+            open(&new.join("Note.md"))(record, cx);
+            assert_eq!((card(record, cx), notes(record, cx).len()), (None, 1));
+            let workspace = record.workspace.upgrade().unwrap();
+            workspace.read_with(cx, |ws, cx| {
+                assert_eq!(ws.vault.read(cx).root.as_ref(), Some(&new));
+                let doc = ws.active_doc().unwrap().read(cx);
+                assert_eq!(doc.vault_root.as_ref(), Some(&new));
+            });
+            close(record.window, cx);
+        }
+    }
 }
 
 /// The page of a folder was in front of the tabs.
@@ -636,4 +855,70 @@ fn a_tab_that_waits_is_let_go_with_its_vault(cx: &mut TestAppContext) {
         let (_, saved) = a_run(act, cx);
         assert!(!panes(&saved).concat().contains(&"Third.md".to_string()));
     }
+}
+
+/// What a vault brings is offered once, also when a start brings the vault back.
+#[gpui_kit::test]
+fn a_start_remembers_what_it_has_offered(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Text.\n");
+    std::fs::create_dir(root.join(".obsidian")).unwrap();
+    std::fs::write(root.join(".obsidian/app.json"), "{\"tabSize\":7}").unwrap();
+    let settings = Settings {
+        last_vault: Some(root.clone()),
+        ..Default::default()
+    };
+    settings.save();
+    let mut offered = || {
+        let mut said = None;
+        a_run(|record, cx| said = card(record, cx), cx);
+        said
+    };
+    let said = offered().expect("the first start offers it");
+    assert!(said.starts_with("This vault"), "{said}");
+    let dismissed = Settings::load().vault_settings_import_dismissed;
+    assert_eq!(dismissed, [root.to_string_lossy()]);
+    assert_eq!(offered(), None);
+}
+
+/// A window opens a moment after it is asked for. What is asked for meanwhile
+/// waits until then.
+#[gpui_kit::test]
+fn two_requests_in_a_row_open_nothing_twice(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Text.\n");
+    let (_elsewhere, other) = vault("Other.\n");
+    let mut settings = Settings::default();
+    settings.window_sessions = [(1, &root), (2, &other)]
+        .map(|(id, vault)| {
+            let mut session = WindowSession::from_settings(id, &settings);
+            session.last_vault = Some(vault.clone());
+            session
+        })
+        .into();
+    start(&settings, cx);
+    cx.update(|cx| {
+        for _ in 0..2 {
+            let again = async |cx: &mut AsyncApp| open_paths_checked(Vec::new(), cx).await;
+            crate::windows::in_turn(cx, again).detach();
+        }
+        crate::windows::in_turn(cx, async |cx| cx.update(quit)).detach();
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.read(records).len(), 2);
+    let kept = Settings::load().window_sessions.into_iter();
+    let kept: Vec<_> = kept.filter_map(|session| session.last_vault).collect();
+    assert_eq!(kept, [root, other]);
+
+    let windows = cx.read(|cx| cx.windows().len());
+    cx.update(|cx| {
+        for _ in 0..2 {
+            crate::windows::open_settings(1, None, cx);
+        }
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.read(|cx| cx.windows().len()), windows + 1);
+    // Settings that come after their window has closed go with it.
+    cx.update(|cx| crate::windows::open_settings(2, None, cx));
+    let second = cx.read(records)[1].window;
+    close(second, cx);
+    assert_eq!(cx.read(|cx| cx.windows().len()), windows);
 }

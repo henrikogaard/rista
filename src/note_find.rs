@@ -1,6 +1,7 @@
 //! Find in the current note. The document editor owns the only search session.
 
 use super::*;
+use crate::accessibility::Settled;
 use crate::live_editor::LiveView;
 use crate::workspace_design::find_count;
 use gpui_kit::base::{input::SearchMatcher, text::RangeHighlight};
@@ -424,20 +425,15 @@ impl Workspace {
                 )
                 .suffix(
                     div()
-                        .id("note-find-count")
-                        .role(Role::Status)
-                        .aria_label(count.clone())
                         .flex_none()
                         .text_caption()
                         .text_color(muted)
                         .child(count.clone()),
                 )
-                .aria_label(format!(
-                    "{} · {count}",
-                    self.tr("Find in note", "Finn i notat")
-                ))
+                .aria_label(self.tr("Find in note", "Finn i notat"))
                 .w_full(),
-        );
+        )
+        .child(Settled::new("note-find-said", count));
         let actions = controls()
             .child(
                 ui.choice(
@@ -591,11 +587,8 @@ impl Workspace {
                                             .small()
                                             .ghost()
                                             .disabled(empty)
-                                            .label(self.tr("All", "Alle"))
+                                            .child(self.tr("All", "Alle"))
                                             .tooltip(self.tr("Replace all", "Erstatt alle"))
-                                            .accessibility_label(
-                                                self.tr("Replace all", "Erstatt alle"),
-                                            )
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.replace_note_match(true, window, cx)
                                             })),

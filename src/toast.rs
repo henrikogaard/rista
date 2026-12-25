@@ -8,14 +8,16 @@
 //! answered or closed.
 
 use std::mem::take;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
 use super::Workspace;
-use crate::accessibility::IconButtonExt;
+use crate::accessibility::{unseen, IconButtonExt};
 use crate::workspace_design::{Metrics, TypeScale as _};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::live_region::LiveRegion;
 use gpui_kit::component::{h_flex, ActiveTheme, Icon, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -44,6 +46,14 @@ enum Weight {
     Unsaved,
 }
 
+/// The window a screen reader hears a message in. The other one that shows it
+/// keeps quiet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SaidIn {
+    Workspace,
+    Settings,
+}
+
 type Run = Rc<dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>)>;
 
 #[derive(Clone)]
@@ -53,10 +63,14 @@ pub(crate) struct Toast {
     weight: Weight,
     /// The one thing to do about it: undo it, open it, show it.
     action: Option<(SharedString, Run)>,
-    /// The note that waits to be saved. The card leaves once it can be.
-    paused: Option<EntityId>,
+    /// The notes that wait to be saved. The card leaves once they all are.
+    paused: Vec<EntityId>,
+    /// The note an offer is about. One without is about the vault. For a
+    /// problem, the file that did not get the name typed for it.
+    about: Option<PathBuf>,
     /// Shown in the workspace with its window in front.
     seen: bool,
+    said: Option<SaidIn>,
 }
 
 /// An action needs longer than its message takes to read: the hand has to
@@ -70,14 +84,20 @@ impl Toast {
             tone,
             weight: Weight::Plain,
             action: None,
-            paused: None,
+            paused: Vec::new(),
+            about: None,
             seen: false,
+            said: None,
         }
     }
 
     #[cfg(test)]
     pub(super) fn message(&self) -> &str {
         &self.message
+    }
+
+    fn offers(&self, about: Option<&Path>) -> bool {
+        self.tone == Tone::Offer && self.about.as_deref() == about
     }
 
     /// Whether the card waits to be put away instead of leaving by itself.
@@ -88,7 +108,11 @@ impl Toast {
     /// Whether this problem is kept when the problem `new` comes: it says
     /// more, or it is about something else that is not saved.
     fn outlasts(&self, new: &Toast) -> bool {
-        let same = self.message == new.message && self.paused == new.paused;
+        let same = match &self.paused[..] {
+            [] => self.message == new.message && new.paused.is_empty(),
+            // Their text is in the notes still, so the newest card will do.
+            notes => notes.iter().all(|doc| new.paused.contains(doc)),
+        };
         self.tone == Tone::Problem
             && !same
             && (self.weight > new.weight || self.weight == Weight::Unsaved)
@@ -112,11 +136,12 @@ impl Toast {
 
 /// The cards to bring back when the `new` one leaves, the latest last. A note
 /// or an offer that covers an open problem keeps it. A new problem takes the
-/// place of the older ones, except those that say more.
+/// place of the older ones, except those that say more. An offer is made once,
+/// so it waits under a problem too.
 fn held(before: Option<Toast>, mut held: Vec<Toast>, new: &Toast) -> Vec<Toast> {
     held.extend(before.filter(Toast::stays));
     if new.tone == Tone::Problem {
-        held.retain(|toast| toast.outlasts(new));
+        held.retain(|toast| toast.tone == Tone::Offer || toast.outlasts(new));
     }
     held
 }
@@ -136,8 +161,22 @@ fn without(
     (shown, held)
 }
 
-fn without_offer(shown: Option<Toast>, held: Vec<Toast>) -> (Option<Toast>, Vec<Toast>) {
-    without(shown, held, |toast| toast.tone == Tone::Offer)
+/// The text of a message, which a screen reader says when it turns up. Each
+/// card has its own number, so the same words are said again on a new one.
+fn spoken(toast: &Toast, epoch: u64) -> LiveRegion {
+    let text = LiveRegion::new(("status-text", epoch as usize), toast.message.clone());
+    match toast.tone {
+        Tone::Problem => text.assertive(),
+        Tone::Note | Tone::Offer => text,
+    }
+}
+
+fn without_offer(
+    shown: Option<Toast>,
+    held: Vec<Toast>,
+    about: Option<&Path>,
+) -> (Option<Toast>, Vec<Toast>) {
+    without(shown, held, |toast| toast.offers(about))
 }
 
 impl Workspace {
@@ -153,6 +192,41 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.show_toast(Toast::new(message, Tone::Problem), cx);
+    }
+
+    /// Say why `path` did not get the name that was typed. The card leaves when
+    /// the name is taken or given up.
+    pub(crate) fn note_refused_name(
+        &mut self,
+        path: PathBuf,
+        problem: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut toast = Toast::new(problem, Tone::Problem);
+        toast.about = Some(path);
+        self.show_toast(toast, cx);
+    }
+
+    /// The name of `path` is no longer asked for, so a card that said why one
+    /// was refused leaves, also from under a note that covers it.
+    pub(crate) fn name_settled(&mut self, path: &Path, cx: &mut Context<Self>) {
+        (self.status_note, self.status_held) =
+            without(self.status_note.take(), take(&mut self.status_held), |t| {
+                t.tone == Tone::Problem && t.about.as_deref() == Some(path)
+            });
+        cx.notify();
+    }
+
+    /// Say what else did not happen, on the card of the problem that is shown.
+    /// A card of its own could be gone before it was seen.
+    pub(super) fn note_problem_too(&mut self, message: &'static str, cx: &mut Context<Self>) {
+        match &mut self.status_note {
+            Some(card) if card.tone == Tone::Problem => {
+                card.message = format!("{} {message}", card.message).into();
+                cx.notify();
+            }
+            _ => self.note_problem(message, cx),
+        }
     }
 
     /// Say that something is no longer on the screen, and nothing is lost.
@@ -173,26 +247,29 @@ impl Workspace {
         self.show_toast(toast, cx);
     }
 
-    /// Say that `doc` is not saved for now. The card stays until it can be.
+    /// Say that `docs` are not saved for now. The card stays until they are.
     pub(super) fn note_paused(
         &mut self,
-        doc: EntityId,
+        docs: impl IntoIterator<Item = EntityId>,
         message: impl Into<SharedString>,
         cx: &mut Context<Self>,
     ) {
         let mut toast = Toast::new(message, Tone::Problem);
         toast.weight = Weight::Unsaved;
-        toast.paused = Some(doc);
+        toast.paused = docs.into_iter().collect();
         self.show_toast(toast, cx);
     }
 
-    /// `doc` can be saved again, so the card that said otherwise leaves, also
-    /// from under a note that covers it.
+    /// `doc` has nothing left to save or is closed, so the card that said
+    /// otherwise leaves, also from under a note that covers it.
     pub(super) fn saving_resumed(&mut self, doc: EntityId) {
         (self.status_note, self.status_held) =
             without(self.status_note.take(), take(&mut self.status_held), |t| {
-                t.paused == Some(doc)
+                t.paused == [doc]
             });
+        for toast in self.status_note.iter_mut().chain(&mut self.status_held) {
+            toast.paused.retain(|waits| *waits != doc);
+        }
     }
 
     /// Say what just happened and offer one thing to do about it.
@@ -208,16 +285,19 @@ impl Workspace {
         self.show_toast(toast, cx);
     }
 
-    /// Offer something the app found by itself. The card waits to be answered
-    /// or closed, also while the person writes.
+    /// Offer something the app found by itself, in the note `about` or in the
+    /// vault. The card waits to be answered or closed, also while the person
+    /// writes.
     pub(crate) fn note_offer(
         &mut self,
+        about: Option<PathBuf>,
         message: impl Into<SharedString>,
         label: impl Into<SharedString>,
         run: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
         let mut toast = Toast::new(message, Tone::Offer);
+        toast.about = about;
         toast.action = Some((label.into(), Rc::new(run)));
         self.show_toast(toast, cx);
     }
@@ -228,6 +308,10 @@ impl Workspace {
         let epoch = self.status_epoch;
         let shown = toast.shown_for();
         self.status_held = held(self.status_note.take(), take(&mut self.status_held), &toast);
+        // A card that comes back is said again.
+        for toast in &mut self.status_held {
+            toast.said = None;
+        }
         self.status_note = Some(toast);
         if let Some(shown) = shown {
             cx.spawn(async move |this: WeakEntity<Self>, cx| {
@@ -252,6 +336,20 @@ impl Workspace {
         self.status_note = self.status_held.pop();
     }
 
+    /// Escape that nothing else had a use for puts a problem away. The words
+    /// that are only on the card stay: a key pressed once too often must not
+    /// be the end of them.
+    pub(super) fn escape_problem(&mut self) -> bool {
+        let closes = self.status_note.as_ref().is_some_and(|toast| {
+            let only_copy = toast.weight == Weight::Unsaved && toast.paused.is_empty();
+            toast.tone == Tone::Problem && !only_copy
+        });
+        if closes {
+            self.put_note_away();
+        }
+        closes
+    }
+
     /// Writing on puts a note away. A problem waits to be read, and an
     /// offer for an answer: it is made once, so it must not be typed past.
     pub(super) fn settle_note(&mut self) {
@@ -266,18 +364,18 @@ impl Workspace {
 
     /// What an offer pointed to has been opened another way, so the offer is
     /// answered: it leaves, also from under a note that covers it.
-    pub(super) fn offer_answered(&mut self) {
+    pub(super) fn offer_answered(&mut self, about: Option<&Path>) {
         // The card that returns must not meet an older timer. A note that
         // covers the offer keeps its own.
         if self
             .status_note
             .as_ref()
-            .is_some_and(|toast| toast.tone == Tone::Offer)
+            .is_some_and(|toast| toast.offers(about))
         {
             self.status_epoch += 1;
         }
         (self.status_note, self.status_held) =
-            without_offer(self.status_note.take(), take(&mut self.status_held));
+            without_offer(self.status_note.take(), take(&mut self.status_held), about);
     }
 
     /// Nothing said so far concerns what is open now.
@@ -290,22 +388,34 @@ impl Workspace {
     pub(super) fn note_seen(&mut self) {
         if let Some(toast) = &mut self.status_note {
             toast.seen = true;
+            toast.said.get_or_insert(SaidIn::Workspace);
         }
     }
 
-    /// A problem as a card for the Settings window as well. What failed may
-    /// have been asked for there, with this window behind it. One that was
-    /// already shown here, such as about a link in a note, stays here.
-    pub(crate) fn problem_card(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let problem = self
-            .status_note
-            .clone()
-            .filter(|toast| toast.tone == Tone::Problem && !toast.seen)?;
-        Some(self.render_message(problem, cx).into_any_element())
+    /// The message for a Settings window in front of this one, unless it was
+    /// already shown here, such as about a link in a note. A problem is a card
+    /// there too: what failed may have been asked for there. Any other message
+    /// is only said, because the card is in sight behind it.
+    pub(crate) fn settings_message(&mut self, cx: &Context<Self>) -> Option<AnyElement> {
+        let toast = self.status_note.as_mut().filter(|toast| !toast.seen)?;
+        toast.said.get_or_insert(SaidIn::Settings);
+        let toast = toast.clone();
+        Some(if toast.tone == Tone::Problem {
+            self.render_message(toast, SaidIn::Settings, cx)
+                .into_any_element()
+        } else {
+            unseen(spoken(&toast, self.status_epoch)).into_any_element()
+        })
     }
 
-    /// The card. It never takes the keyboard; a click puts it away.
-    pub(super) fn render_message(&self, toast: Toast, cx: &Context<Self>) -> impl IntoElement {
+    /// The card in the workspace.
+    pub(super) fn message_card(&self, toast: Toast, cx: &Context<Self>) -> impl IntoElement {
+        self.render_message(toast, SaidIn::Workspace, cx)
+    }
+
+    /// The card. It never takes the keyboard; a click puts it away, and Escape
+    /// does the same for a problem.
+    fn render_message(&self, toast: Toast, window: SaidIn, cx: &Context<Self>) -> impl IntoElement {
         let ui = Metrics::get(cx);
         let theme = cx.theme();
         let language = self.settings.language;
@@ -327,8 +437,6 @@ impl Workspace {
                 h_flex()
                     .id("status-message")
                     .debug_selector(|| "status-message".into())
-                    .role(if problem { Role::Alert } else { Role::Status })
-                    .aria_label(toast.message.clone())
                     .occlude()
                     .max_w(px(520.))
                     .pl(ui.inset)
@@ -366,18 +474,24 @@ impl Workspace {
                             theme.muted_foreground
                         }),
                     )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .py(px(2.))
-                            .child(toast.message.clone()),
-                    )
+                    .child(div().flex_1().min_w_0().py(px(2.)).child(
+                        if toast.said == Some(window) {
+                            spoken(&toast, self.status_epoch).into_any_element()
+                        } else {
+                            div()
+                                .id("status-text")
+                                .role(Role::Label)
+                                .aria_value(toast.message.clone())
+                                .child(toast.message.clone())
+                                .into_any_element()
+                        },
+                    ))
                     .when_some(toast.action.clone(), |card, (label, run)| {
                         card.child(
                             Button::new("status-action")
                                 .ghost()
                                 .small()
+                                .debug_selector(|| "status-action".into())
                                 .label(label)
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     cx.stop_propagation();
@@ -404,7 +518,10 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{held, without_offer, Toast, Tone, Weight, ACTION_TIME};
+    use super::{held, spoken, without_offer, Toast, Tone, Weight, ACTION_TIME};
+    use gpui_kit::accesskit::{Live, Node};
+    use gpui_kit::{Element as _, Role};
+    use std::path::Path;
     use std::rc::Rc;
 
     fn texts(held: &[Toast]) -> Vec<&str> {
@@ -467,6 +584,9 @@ mod tests {
         assert_eq!(texts(&kept), ["Could not save"]);
         let kept = held(Some(offer), kept, &Toast::new("Copied", Tone::Note));
         assert_eq!(texts(&kept), ["Could not save", "Settings found"]);
+        // A new problem takes the place of the old one, and not of the offer.
+        let kept = held(None, kept, &Toast::new("Could not open", Tone::Problem));
+        assert_eq!(texts(&kept), ["Settings found"]);
     }
 
     #[test]
@@ -476,17 +596,38 @@ mod tests {
         let problem = || Some(Toast::new("Could not save", Tone::Problem));
         let said = |toast: &Option<Toast>| toast.as_ref().map(|toast| toast.message.to_string());
         // On top of a problem: the problem comes back.
-        let (shown, held) = without_offer(offer(), problem().into_iter().collect());
+        let (shown, held) = without_offer(offer(), problem().into_iter().collect(), None);
         assert_eq!(said(&shown).as_deref(), Some("Could not save"));
         assert!(held.is_empty());
         // Under a note: the note stays, and nothing returns after it.
-        let (shown, held) = without_offer(note(), offer().into_iter().collect());
+        let (shown, held) = without_offer(note(), offer().into_iter().collect(), None);
         assert_eq!(said(&shown).as_deref(), Some("Saved"));
         assert!(held.is_empty());
         // With no offer, both cards are as they were.
-        let (shown, held) = without_offer(note(), problem().into_iter().collect());
+        let (shown, held) = without_offer(note(), problem().into_iter().collect(), None);
         assert_eq!(said(&shown).as_deref(), Some("Saved"));
         assert_eq!(texts(&held), ["Could not save"]);
+        // One about a note waits when the one about the vault is answered.
+        let mut draft = Toast::new("Draft kept", Tone::Offer);
+        draft.about = Some("Note.md".into());
+        let (shown, held) = without_offer(offer(), vec![draft], None);
+        assert_eq!(said(&shown).as_deref(), Some("Draft kept"));
+        assert!(without_offer(shown, held, Some(Path::new("Note.md")))
+            .0
+            .is_none());
+    }
+
+    #[test]
+    fn a_problem_is_said_at_once_and_a_note_waits_its_turn() {
+        for (tone, live) in [
+            (Tone::Problem, Live::Assertive),
+            (Tone::Note, Live::Polite),
+            (Tone::Offer, Live::Polite),
+        ] {
+            let mut node = Node::new(Role::Status);
+            spoken(&Toast::new("Text", tone), 1).write_a11y_info(&mut node);
+            assert_eq!(node.live(), Some(live), "{tone:?}");
+        }
     }
 
     #[test]

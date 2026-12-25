@@ -1,5 +1,6 @@
 use super::*;
 use crate::export::{ExportError, Format, Options, Output, Paper, Style};
+use gpui_kit::component::live_region::LiveRegion;
 use std::sync::Arc;
 
 /// Changes the file format in the export dialog that is already open.
@@ -74,9 +75,11 @@ impl ExportKind {
 
 /// The row that makes the three export dialogs one window. A kind that
 /// needs another dialog swaps this one for it; `in_place` changes the file
-/// format without leaving.
+/// format without leaving. `first` is the kind the dialog opened with, which
+/// gets the keyboard.
 pub(super) fn export_kinds(
     current: ExportKind,
+    first: (ExportKind, &FocusHandle),
     language: Language,
     workspace: &WeakEntity<Workspace>,
     busy: bool,
@@ -105,12 +108,19 @@ pub(super) fn export_kinds(
                 kind == current,
                 cx,
             )
+            .when(kind == first.0, |button| button.track_focus(first.1))
             .disabled(busy || !available)
             .when(!available, |button| {
                 button.tooltip(language.text("Open a note first", "Åpne et notat først"))
             })
-            .on_click(move |_, window, cx| {
+            .on_click(move |event, window, cx| {
                 if kind == current {
+                    // Return goes on with what is chosen, as from the heading.
+                    if matches!(event, ClickEvent::Keyboard(key) if key.button == KeyboardButton::Enter)
+                    {
+                        let confirm = gpui_kit::base::actions::Confirm { secondary: false };
+                        window.dispatch_action(Box::new(confirm), cx);
+                    }
                     return;
                 }
                 if let (Some(format), Some(set)) = (kind.format(), &in_place) {
@@ -241,13 +251,14 @@ impl Workspace {
                     ..chosen
                 };
                 if !opts.valid() {
-                    *error.borrow_mut() = Some(
+                    *error.borrow_mut() = crate::dialogs::refused(
                         language
                             .text(
                                 "Enter a margin between 5 and 50 mm.",
                                 "Skriv inn en marg mellom 5 og 50 mm.",
                             )
                             .into(),
+                        cx,
                     );
                     window.refresh();
                     return false;
@@ -271,6 +282,9 @@ impl Workspace {
             }
         });
         self.refocus(window, cx);
+        let opened_with = ExportKind::of(format);
+        let first = cx.focus_handle();
+        let keyboard = first.clone();
         window.open_dialog(cx, move |dialog, _, cx| {
             let ui = Metrics::get(cx);
             let margin_label = language.text("Margins (mm, 5–50)", "Marger (mm, 5–50)");
@@ -354,6 +368,7 @@ impl Workspace {
                         .text_label()
                         .child(export_kinds(
                             ExportKind::of(format),
+                            (opened_with, &first),
                             language,
                             &workspace,
                             false,
@@ -398,20 +413,13 @@ impl Workspace {
                                 }),
                         )
                         .when(!summary.borrow().is_empty(), |col| {
-                            col.child(
-                                div()
-                                    .id("export-summary")
-                                    .role(Role::Status)
-                                    .aria_label(summary.borrow().clone())
-                                    .child(summary.borrow().clone()),
-                            )
+                            col.child(LiveRegion::new("export-summary", summary.borrow().clone()))
                         })
                         .child(
                             h_flex().child(
                                 h_flex()
                                     .id("export-details")
-                                    .named_action(details_label, colors.ring)
-                                    .aria_expanded(show_details)
+                                    .named_fold(details_label, show_details, cx)
                                     .min_h(ui.row)
                                     .gap_1()
                                     .rounded(cx.theme().radius)
@@ -453,7 +461,7 @@ impl Workspace {
                             )
                         })
                         .when_some(error.borrow().clone(), |col, error| {
-                            col.child(crate::dialogs::problem("export-error", error, cx))
+                            col.child(crate::dialogs::refusal("export-error", error, cx))
                         }),
                 )
                 .footer(dialog_footer(
@@ -472,6 +480,7 @@ impl Workspace {
                     view.update(cx, |this, cx| this.refocus(window, cx));
                 })
         });
+        window.defer(cx, move |window, cx| keyboard.focus(window, cx));
     }
 
     #[allow(clippy::too_many_arguments)]

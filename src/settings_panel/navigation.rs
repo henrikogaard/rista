@@ -1,13 +1,15 @@
 //! Search and navigation are local to the settings window. Entries only
 //! identify destinations, so finding a shortcut never dispatches its command.
 use super::*;
-use crate::accessibility::{ActionExt, KeyboardScroll, KeyboardStopExt as _};
+use crate::accessibility::{
+    arrows_came_to, ActionExt, KeyboardScroll, KeyboardStopExt as _, Settled,
+};
 use crate::actions::{CloseTab, OpenSettings};
-use crate::windows::leave_settings;
+use crate::windows::{leave_settings, show_ring};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::actions::Cancel;
 use gpui_kit::component::input::{Enter, MoveDown, MoveUp};
-use gpui_kit::component::{Icon, TitleBar};
+use gpui_kit::component::{tab::Tab, Icon, TitleBar};
 
 /// Width of the category column at the ordinary interface size. It grows with
 /// the text, but leaves a small window two thirds for the page. A name that
@@ -49,6 +51,12 @@ impl Navigation {
             pane,
         }
     }
+
+    /// The row the arrows came to may go with what is listed.
+    fn leave_row(&self, cx: &mut App) {
+        self.search
+            .update(cx, |field, cx| field.clear_active_row(cx));
+    }
 }
 
 fn category_icon(category: Category) -> IconName {
@@ -72,25 +80,19 @@ pub(super) fn search_prompt(language: Language) -> &'static str {
     language.text("Search settings…", "Søk i innstillinger…")
 }
 
-fn scope_tabs(language: Language, name: &str, show_app: bool, cx: &App) -> TabBar {
+fn scope_tabs(language: Language, name: &str, show_app: bool) -> TabBar {
     let app = language.text("App defaults", "Standardvalg");
     let vault = language.text("This vault", "Dette hvelvet");
-    let ring = cx.theme().ring;
+    let choices = [(vault, format!("{vault} · {name}")), (app, app.to_owned())];
     TabBar::new("settings-scope")
         .segmented()
         .selected_index(usize::from(show_app))
-        .children([vault, app].into_iter().enumerate().map(|(ix, label)| {
+        .children(choices.into_iter().enumerate().map(|(ix, (label, name))| {
             Tab::new()
-                .debug_selector(|| format!("choice:{label}"))
+                .debug_selector(|| format!("choice:{name}"))
                 .label(label)
-                .aria_label(if ix == 0 {
-                    format!("{vault} · {name}")
-                } else {
-                    app.to_string()
-                })
-                .tab_index(0)
+                .aria_label(name)
                 .when(ix == usize::from(show_app), |tab| tab.font_semibold())
-                .focus_visible(segment_ring(ring))
         }))
 }
 
@@ -284,6 +286,7 @@ impl SettingsView {
             self.hosted.clear();
         }
         self.nav.page = page;
+        self.nav.leave_row(cx);
         self.nav.focus_control = enter && page.is_some() && !self.filtering_shortcuts();
         self.nav.scroll.set_offset(Point::default());
         if page.is_none() {
@@ -316,6 +319,7 @@ impl SettingsView {
 
     pub(super) fn refresh_results(&mut self, cx: &mut Context<Self>) {
         self.nav.selected = 0;
+        self.nav.leave_row(cx);
         self.nav.results_scroll.set_offset(Point::default());
         self.update_results(cx);
     }
@@ -380,6 +384,11 @@ impl SettingsView {
             let next = (at + delta).rem_euclid(categories.len() as isize) as usize;
             self.show(Target::Category(categories[next]), window, cx);
             self.nav.categories_scroll.scroll_to_item(next);
+            let row = [
+                "settings-categories".into(),
+                ("settings-category", next).into(),
+            ];
+            arrows_came_to("settings", row, window, cx);
             return;
         }
         if self.nav.page.is_some() {
@@ -390,6 +399,12 @@ impl SettingsView {
             self.nav.selected =
                 (self.nav.selected as isize + delta).rem_euclid(len as isize) as usize;
             self.nav.results_scroll.scroll_to_item(self.nav.selected);
+            let row = [
+                "settings-pane".into(),
+                "settings-results".into(),
+                ("settings-result", self.nav.selected).into(),
+            ];
+            arrows_came_to("settings", row, window, cx);
             cx.notify();
         }
     }
@@ -398,6 +413,15 @@ impl SettingsView {
         let root = self.shortcut_root();
         let colors = cx.theme().colors;
         let metrics = crate::workspace_design::Metrics::get(cx);
+        let none = language.text(
+            "No matching settings or shortcuts. Try a different search.",
+            "Ingen treff i innstillinger eller snarveier. Prøv et annet søk.",
+        );
+        let found = match self.nav.results.len() {
+            0 => none.to_owned(),
+            1 => language.text("1 result", "1 treff").to_owned(),
+            many => language.pick(format!("{many} results"), format!("{many} treff")),
+        };
         v_flex()
             .id("settings-results")
             .flex_1()
@@ -408,17 +432,7 @@ impl SettingsView {
             .px_3()
             .py_3()
             .when(self.nav.results.is_empty(), |view| {
-                view.child(
-                    div()
-                        .id("settings-empty")
-                        .role(Role::Status)
-                        .text_label()
-                        .p_2()
-                        .child(language.text(
-                            "No matching settings or shortcuts. Try a different search.",
-                            "Ingen treff i innstillinger eller snarveier. Prøv et annet søk.",
-                        )),
-                )
+                view.child(div().text_label().p_2().child(none))
             })
             .children(
                 self.nav
@@ -521,6 +535,8 @@ impl SettingsView {
                             .keyboard_stop()
                     }),
             )
+            // After the rows, which are scrolled to by their number.
+            .child(Settled::new("settings-found", found))
             .follows_keyboard(&self.nav.results_scroll)
     }
 
@@ -551,7 +567,7 @@ impl SettingsView {
         } else {
             name.to_string()
         };
-        let tabs = scope_tabs(language, &name, self.app_defaults, cx).on_click(
+        let tabs = scope_tabs(language, &name, self.app_defaults).on_click(
             cx.listener(|this, &ix: &usize, window, cx| this.choose_scope(ix == 1, window, cx)),
         );
         bar.child(caption(target).max_w(px(180.)))
@@ -652,6 +668,8 @@ impl SettingsView {
             .child(
                 v_flex()
                     .id("settings-categories")
+                    .role(Role::TabList)
+                    .aria_label(language.text("Settings pages", "Innstillingssider"))
                     .debug_selector(|| "settings-categories".into())
                     .flex_1()
                     .min_h_0()
@@ -669,6 +687,8 @@ impl SettingsView {
                                 h_flex()
                                     .id(("settings-category", ix))
                                     .named_action(name, colors.ring)
+                                    // A button is not told as selected.
+                                    .role(Role::Tab)
                                     .aria_selected(selected)
                                     .w_full()
                                     .min_h(metrics.row)
@@ -867,18 +887,20 @@ impl SettingsView {
 /// Step from the edge of the page to its first control. A hosted page mounts
 /// a frame or two after it is asked for, and stepping past an empty page
 /// would wrap around to the categories. Hold the keyboard on the
-/// page until there is a control to give it to.
-fn enter_page(pane: FocusHandle, tries: u8, window: &mut Window, cx: &mut App) {
+/// page until there is a control to give it to. A row of choices is a stop
+/// from its second frame, so once something is `there`, step again after it.
+fn enter_page(pane: FocusHandle, tries: u8, there: bool, window: &mut Window, cx: &mut App) {
     pane.focus(window, cx);
     window.focus_next(cx);
-    if pane.contains_focused(window, cx) && !pane.is_focused(window) {
+    let found = pane.contains_focused(window, cx) && !pane.is_focused(window);
+    if found && (there || tries == 0) {
         return;
     }
     pane.focus(window, cx);
     if tries > 0 {
         window.on_next_frame(move |window, cx| {
             if pane.is_focused(window) {
-                enter_page(pane, tries - 1, window, cx);
+                enter_page(pane, tries - 1, found, window, cx);
             }
         });
         window.refresh();
@@ -912,7 +934,7 @@ impl Render for SettingsView {
                 if filter {
                     window.focus_next(cx);
                 } else {
-                    enter_page(pane, 3, window, cx);
+                    enter_page(pane, 4, false, window, cx);
                 }
             });
         }
@@ -968,11 +990,10 @@ impl Render for SettingsView {
                 view.child(self.preview_bar(language, cx))
             });
         // Behind this window the workspace may not be seen.
-        let problem = window
+        let message = window
             .is_window_active()
-            .then(|| self.workspace.update(cx, |ws, cx| ws.problem_card(cx)).ok())
-            .flatten()
-            .flatten();
+            .then(|| self.workspace.update(cx, |ws, cx| ws.settings_message(cx)))
+            .and_then(|message| message.ok()?);
         v_flex()
             .id("settings")
             .role(Role::Group)
@@ -982,6 +1003,17 @@ impl Render for SettingsView {
             .bg(cx.theme().background)
             .track_focus(&self.focus)
             .key_context("RistaSettings")
+            .when(self.by_key, |root| {
+                // Windows and Wayland tell a window where the pointer rests as
+                // if it had moved there, and the ring would go.
+                root.capture_key_down(cx.listener(|this, _, _, _| this.by_key = false))
+                    .capture_any_mouse_down(cx.listener(|this, _, _, _| this.by_key = false))
+                    .on_mouse_move(cx.listener(|this, _, window, cx| {
+                        if std::mem::take(&mut this.by_key) {
+                            window.defer(cx, show_ring);
+                        }
+                    }))
+            })
             // A shortcut being recorded may be one of these.
             .when(self.recording.is_none(), |root| {
                 root.on_action(cx.listener(Self::cancel))
@@ -1000,6 +1032,6 @@ impl Render for SettingsView {
                     .child(self.sidebar(language, window, cx))
                     .child(pane),
             )
-            .children(problem)
+            .children(message)
     }
 }

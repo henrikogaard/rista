@@ -32,7 +32,7 @@ module boundaries and [the documentation index](docs/README.md) for features.
 
 Single Rust crate and GPUI binary; the previous web renderer is not part of the current app.
 
-The packaged app is tested on Apple Silicon macOS and declares macOS 13 as its minimum. Not every OS version has been tested. Linux and Windows are intended targets, but their builds, packages, and keyboard mappings are not verified.
+The packaged app is tested on Apple Silicon macOS and declares macOS 13 as its minimum. Not every OS version has been tested. Linux and Windows packages are experimental. [Native desktop candidates](docs/native-desktop.md) says what has been checked.
 
 ## GPUI conventions in this codebase
 

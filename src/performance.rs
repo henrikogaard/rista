@@ -95,7 +95,7 @@ async fn open(ws: &Entity<Workspace>, path: &Path, label: &str, cx: &mut AsyncWi
         .unwrap();
 }
 
-async fn key(key: &str, label: &str, cx: &mut AsyncWindowContext) {
+async fn key(key: &'static str, label: &str, cx: &mut AsyncWindowContext) {
     act(label, cx, |window, cx| {
         assert!(window.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx))
     })
@@ -220,7 +220,7 @@ async fn run(ws: Entity<Workspace>, root: PathBuf, count: usize, cx: &mut AsyncW
         let before = act("scroll", cx, |window, cx| {
             let before = live.read(cx).scroll_y();
             window.dispatch_event(
-                PlatformInput::ScrollWheel(ScrollWheelEvent {
+                PlatformInput::Scroll(ScrollEvent {
                     position: window.viewport_size().center(),
                     delta: ScrollDelta::Pixels(point(px(0.), px(-160.))),
                     ..Default::default()

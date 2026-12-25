@@ -160,6 +160,11 @@ impl Page {
         .px_6()
         .when_some(self.margin, |el, m| el.px(px(m)))
     }
+
+    /// How far outside the column a ring can go and be whole.
+    pub fn ring_room(self) -> Pixels {
+        px(self.margin.unwrap_or(6.).min(6.))
+    }
 }
 
 /// What a row of the page holds, for the space between two rows.

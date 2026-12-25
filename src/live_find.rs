@@ -163,6 +163,7 @@ impl LiveView {
         };
         self.find_reveal = Some(FindReveal::Selected);
         self.caret_given_up = false;
+        self.cell_left = false;
         self.active_kind = Some(block.kind.clone());
         self.active_range = Some(block.range.clone());
         self.block_editor.update(cx, |editor, cx| {

@@ -111,6 +111,9 @@ def install(version, total, directory):
 BOARD_SHA = "712d208004579f64f94f7f414c886dca80f16af75b5ca48e39011d3dd5fb9a5c"
 MIN_FPS = 59
 LONG_GAP_MS = 50
+# After a rest metalperftrace counts no frame for a little over 2 seconds,
+# although the board is drawn. The hand moves this long before a gesture counts.
+UNMEASURED = 3
 
 
 def board():
@@ -237,6 +240,24 @@ DRAGS = [
 ]
 
 
+def gesture(name, text, seconds, voice):
+    """One try at a gesture, led by a voice."""
+    ask(f"{name}. {text}\nThe first {UNMEASURED} seconds after Go are not measured. Watch them closely: "
+        "only you can see a stop or a jump there.\n"
+        "Press Return here, click the board and wait for the voice.")
+    subprocess.run(["say", *voice, text])
+    time.sleep(3)
+    subprocess.run(["say", *voice, "Go"])
+    time.sleep(UNMEASURED)
+    start = time.time()
+    time.sleep(seconds)
+    end = time.time()
+    subprocess.run(["say", *voice, "Stop"])
+    seen = ask(f"Did it stop or jump, also in the first {UNMEASURED} seconds? Write no, or what you saw. "
+               "Write again if you paused or slipped.") or "no answer"
+    return {"name": name, "start": start, "end": end, "seen": seen}
+
+
 def canvas(args):
     if args.seconds < 10:
         sys.exit("Use at least 10 seconds for each gesture.")
@@ -288,22 +309,6 @@ def canvas(args):
             except subprocess.TimeoutExpired:
                 print("Rísta is still open.")
 
-    def gesture(name, text):
-        while True:
-            ask(f"{name}. {text}\nPress Return here, click the board and wait for the voice.")
-            subprocess.run(["say", *voice, text])
-            time.sleep(3)
-            subprocess.run(["say", *voice, "Go"])
-            start = time.time()
-            time.sleep(args.seconds)
-            end = time.time()
-            subprocess.run(["say", *voice, "Stop"])
-            seen = ask("Did it stop or jump? Write no, or what you saw. "
-                       "Write again if you paused or slipped.") or "no answer"
-            record["gestures"].append({"name": name, "start": start, "end": end, "seen": seen})
-            if seen.lower() != "again":
-                return
-
     try:
         process = launch()
         record["trackpad"] = ask("The board is open. Turn the sound on and leave the window as it is. "
@@ -313,7 +318,11 @@ def canvas(args):
         while todo:
             first = len(record["gestures"])
             for name, text in todo:
-                gesture(name, text)
+                while True:
+                    one = gesture(name, text, args.seconds, voice)
+                    record["gestures"].append(one)
+                    if one["seen"].lower() != "again":
+                        break
             fresh = record["gestures"][first:]
             print("Reading the frame statistics. This takes up to a minute.")
             rows = frames(fresh[0]["start"], fresh[-1]["end"], process.pid, run)
@@ -407,7 +416,10 @@ def canvas_markdown(record):
         f"{'yes' if record['installed_app_and_settings_unchanged'] else 'no'}", "",
         f"The rule is a median of at least {MIN_FPS} FPS in every gesture and at most one second with a "
         f"gap over {LONG_GAP_MS} ms. The numbers come from `metalperftrace`, which macOS records for every "
-        "Metal layer, one row per second. No profiler was attached. A row cannot tell a stall from a "
+        "Metal layer, one row per second. No profiler was attached. The first "
+        f"{UNMEASURED} seconds of each gesture are not measured, because the tool counts no frames right after "
+        "a rest. The first and the last second after that are left out as well. A stall there shows only "
+        "under Seen, so these seconds must be watched. A row cannot tell a stall from a "
         "lifted finger, and it gives the longest gap of a second, not how many there were. Whole board "
         "is ⌘0. Readable means the card text was visible, which starts at zoom 0.35. "
         "The app shows no exact zoom."]
@@ -564,6 +576,7 @@ EDIT = re.compile(r"\b[A-Z]{4,}-[AB](?:-\d+)?\b")  # EDIT-A, REPEAT-B-10
 FIXTURE = ROOT / "docs/fixtures/External recovery"
 NOTE = "Logbook/Report.md"
 PRIVATE = (".rista/", "local-recovery/")
+UNFINISHED = re.compile(r"\.(rista-cli-|.+\.rista-compose-).*\.tmp")
 
 
 def dataless(path):
@@ -596,10 +609,21 @@ def scan(root, drafts=None):
     return files, marks
 
 
+def unfinished(files):
+    """What Rísta left beside a note when a save was cut off. The guide keeps such files on one Mac."""
+    return sorted(name for name in files if not name.startswith(PRIVATE) and UNFINISHED.fullmatch(Path(name).name))
+
+
 def shared(files):
     # Finder writes .DS_Store on the Mac where someone looks at the folder.
-    return {name: value for name, value in files.items()
-            if not name.startswith(PRIVATE) and Path(name).name != ".DS_Store"}
+    return {name: value for name, value in files.items() if not name.startswith(PRIVATE)
+            and Path(name).name != ".DS_Store" and not UNFINISHED.fullmatch(Path(name).name)}
+
+
+def visible(places):
+    """The files a person can open. Not history, a draft, or a hidden file such as the unfinished copy
+    of a save or a provider."""
+    return sorted({place for place in places if not place.startswith(PRIVATE) and "/." not in f"/{place}"})
 
 
 def folder_digest(files):
@@ -623,20 +647,24 @@ def compare(a, b, start=None, expect=(), apart=False):
         for one, other in ((a, b), (b, a)):
             own, others = ([m for m in side["written"] if not expect or m in expect] for side in (one, other))
             checks.append((f"{one['client']} has only its own edits", bool(own)
-                           and all(m in one["marks"] for m in own)
+                           and all(visible(one["marks"].get(m, [])) for m in own)
                            and not any(m in one["marks"] for m in others),
-                           ", ".join(sorted(one["marks"])) or "none"))
+                           ", ".join(m if visible(places) else f"{m} only in {', '.join(places)}"
+                                     for m, places in sorted(one["marks"].items())) or "none"))
         return rows, checks
     checks.append(("Both Macs hold the same files", not rows, f"{len(rows)} differ"))
     pending = sorted(n for n in names if "pending" in (left.get(n), right.get(n)))
     checks.append(("Everything is downloaded", not pending, ", ".join(pending)))
+    left_over = [f"{one['client']}: {name}" for one in (a, b) for name in unfinished(one["files"])]
+    if left_over:
+        checks.append(("Left by a cut-off save, for information", True, ", ".join(left_over)))
     for mark in marks:
         places = [(one["client"], place) for one in (a, b) for place in one["marks"].get(mark, [])]
-        in_folder = sorted({place for _, place in places if not place.startswith(PRIVATE)})
-        # Text that is only in history or a draft is not lost, but nobody has it back yet.
+        in_folder = visible(place for _, place in places)
+        # Text that is only in history, a draft or a hidden file is not lost, but nobody has it back yet.
         elsewhere = ", ".join(sorted({f"{client}: {place}" for client, place in places}))
         checks.append((f"{mark} is in the folder", bool(in_folder), ", ".join(in_folder)
-                       or (f"restore it from {elsewhere}" if elsewhere else "LOST")))
+                       or (f"only elsewhere, {elsewhere}" if elsewhere else "LOST")))
     if start:
         known = shared(start["files"])
         for name, value in known.items():
@@ -697,9 +725,16 @@ def kill_during_save(pid, folder, start, timeout):
     return False
 
 
+def provider_name(text):
+    """A provider this script knows, or another one with the name the record shall have."""
+    if not re.fullmatch(r"\w[\w .-]*", text):
+        raise argparse.ArgumentTypeError("use a name such as Syncthing")
+    return text.lower() if text.lower() in ("icloud", "dropbox", "local") else text
+
+
 def provider_root(provider):
-    if provider == "local":
-        sys.exit("A rehearsal needs --root.")
+    if provider not in ("icloud", "dropbox"):
+        sys.exit(f"Name the folder for {provider} with --root. Only icloud and dropbox are found without it.")
     home = Path.home()
     folders = ([home / "Library/Mobile Documents/com~apple~CloudDocs"] if provider == "icloud" else
                [*sorted(home.glob("Library/CloudStorage/Dropbox*")), home / "Dropbox"])
@@ -767,11 +802,13 @@ class Run:
     def pid(self):
         return self.data.get("pid") if self.data.get("pid") in processes(self.binary) else None
 
+    def env(self, home=None):
+        home = str(home or self.home)
+        return dict(os.environ, HOME=home, CFFIXED_USER_HOME=home)
+
     def cli(self, *command, home=None):
-        home = home or self.home
-        home.mkdir(parents=True, exist_ok=True)
-        env = dict(os.environ, HOME=str(home), CFFIXED_USER_HOME=str(home))
-        result = subprocess.run([str(c) for c in (self.binary, "--json", *command)], env=env,
+        (home or self.home).mkdir(parents=True, exist_ok=True)
+        result = subprocess.run([str(c) for c in (self.binary, "--json", *command)], env=self.env(home),
                                 capture_output=True, text=True)
         if result.returncode:
             try:
@@ -802,11 +839,16 @@ def sync_check(args):
         problem = None
     except OSError as error:  # Without Full Disk Access for SSH, macOS answers "Operation not permitted".
         problem = error.strerror
-    result = {"host": host(), "root": str(root).replace(str(Path.home()), "~"), "problem": problem,
+    result = {"host": host(), "provider": args.provider,
+              "root": str(root).replace(str(Path.home()), "~"), "problem": problem,
               "desktop_session": Path("/dev/console").owner() == Path.home().owner(),
               "brctl": bool(shutil.which("brctl")), "dropbox_running": bool(processes("Dropbox")),
               "rista_running": processes("rista"), "online": online(),
-              "free_gib": shutil.disk_usage(Path.home()).free >> 30}
+              "free_gib": shutil.disk_usage(Path.home()).free >> 30,
+              "rista_preferences": (Path.home() / "Library/Preferences/no.ogard.rista.plist").is_file()}
+    if result["rista_preferences"]:
+        result["message"] = ("This account already has Rísta's preferences. macOS keeps them per account, so the "
+                             "test copy uses them and can change them, although its profile is separate.")
     return {"ok": not problem and result["desktop_session"], **result}
 
 
@@ -864,7 +906,8 @@ def fetch(provider, path):
 
 def exclude(run, args):
     if run.data["provider"] != "dropbox":
-        sys.exit("Only Dropbox can leave out a folder. Record that .rista/ is shared here.")
+        sys.exit("This step only knows Dropbox. Leave .rista/ out in the provider's own settings if it has "
+                 "any, or record that .rista/ is shared here.")
     state = run.path(".rista")
     state.mkdir(exist_ok=True)
     name = "com.apple.fileprovider.ignore#P" if "CloudStorage" in run.vault.parts else "com.dropbox.ignored"
@@ -911,14 +954,27 @@ def snap(run, args):
             "online": record["online"], "marks": marks}
 
 
+def open_note(run, file):
+    """Rísta writes a note that is not open straight to the file. Then no editor and no draft take part."""
+    pid = run.pid()
+    if not pid:
+        sys.exit("Rísta is not running for this folder. Use open first.")
+    try:
+        subprocess.run([run.binary, "open", run.vault, file], env=run.env(), capture_output=True, text=True,
+                       timeout=30, check=True)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+        sys.exit(f"{file} has to be open in Rísta for this step, and it did not open. Open it in the window "
+                 f"and try again. {error.stderr or ''}".strip())
+    return pid
+
+
 def edit(run, args):
     note, text = run.path(args.file), f"\n{own_mark(run, args.text)}\n"
     if dataless(note):
         sys.exit("The note is not downloaded.")
     if args.how == "app":
         # The CLI hands the text to the running editor, which saves it.
-        if not run.pid():
-            sys.exit("Rísta is not running for this folder. Use open first.")
+        open_note(run, args.file)
         answer = run.cli("append", run.vault, args.file, text)
         if not answer["ok"]:
             return answer
@@ -959,15 +1015,18 @@ def move(run, args):
 def wait(run, args):
     def held():
         files, marks = scan(run.vault)
-        here = [place for place in marks.get(args.mark, []) if not place.startswith(PRIVATE)]
-        return ((not args.mark or here) and (not args.digest or folder_digest(files) == args.digest)
+        return ((not args.mark or visible(marks.get(args.mark, [])))
+                and (not args.digest or folder_digest(files) == args.digest)
                 and (not args.file or files.get(args.file, "pending") != "pending")
                 and (not args.gone or args.gone not in files))
 
     if not (args.mark or args.digest or args.file or args.gone):
         sys.exit("Say what to wait for: --mark, --digest, --file or --gone.")
     waited = until(held, args.timeout)
-    return {"ok": waited is not None, "seconds": waited, "digest": folder_digest(scan(run.vault)[0])}
+    files, marks = scan(run.vault)
+    places = marks.get(args.mark, [])
+    return {"ok": waited is not None, "seconds": waited, "digest": folder_digest(files),
+            **({"elsewhere": places} if places and not visible(places) else {})}
 
 
 def evict(run, args):
@@ -995,13 +1054,10 @@ def download(run, args):
 
 def interrupt(run, args):
     note, text = run.path(args.file), f"\n{own_mark(run, args.text)}\n"
-    pid = run.pid()
-    if not pid:
-        sys.exit("Rísta is not running for this folder. Use open first.")
+    pid = open_note(run, args.file)
     before = note.read_bytes()
-    env = dict(os.environ, HOME=str(run.home), CFFIXED_USER_HOME=str(run.home))
     stopped = kill_during_save(pid, run.drafts, lambda: subprocess.Popen(
-        [run.binary, "append", run.vault, args.file, text], env=env,
+        [run.binary, "append", run.vault, args.file, text], env=run.env(),
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL), args.timeout)
     run.written(args.text)
     if not stopped:
@@ -1015,7 +1071,8 @@ def interrupt(run, args):
 
 def pause(run, args):
     if run.data["provider"] != "dropbox":
-        sys.exit("iCloud Drive cannot be paused. Turn the network off on this Mac.")
+        sys.exit("This step only knows Dropbox. iCloud Drive cannot be paused, so turn the network off on "
+                 "this Mac. Stop another provider's app yourself.")
     if args.step == "resume":
         subprocess.run(["open", "-g", "-a", "Dropbox"], check=True)
         running = until(lambda: processes("Dropbox"), 30) is not None
@@ -1035,21 +1092,28 @@ def clean(run, args):
         sys.exit("There is no snapshot of this run. Nothing was removed.")
     if run.data.get("paused"):
         sys.exit("Dropbox is still stopped for all folders on this Mac. Use resume first.")
-    if run.vault.exists():
-        if not run.owned():
-            sys.exit(f"{run.vault} was not made by this script. Nothing was removed.")
-        shutil.rmtree(run.vault)
+    mine = run.owned()
+    if mine:
+        shutil.rmtree(run.vault, ignore_errors=True)  # The provider can be removing it at the same time.
     for name in ("home", "outside", "tmp"):
         shutil.rmtree(run.local / name, ignore_errors=True)
     # Other runs may still use the copy. macOS must not pick it when someone opens a note.
     subprocess.run([LSREGISTER, "-u", run.data["app"]], capture_output=True)
-    return {"ok": True, "removed": str(run.vault), "kept": str(run.local)}
+    if not os.path.lexists(run.vault):
+        return {"ok": True, "removed": str(run.vault), "kept": str(run.local)}
+    # After clean on the other Mac the provider has removed the marker, and nothing says whose folder this is.
+    left = sorted(os.listdir(run.vault)) if run.vault.is_dir() else []
+    why = "could not be removed whole" if mine else "does not hold this run's marker, so it was not touched"
+    return {"ok": False, "kept": str(run.local), "left": left,
+            "message": f"The test profile on this Mac is gone. The shared folder {why}. In it: "
+                       f"{', '.join(left) or 'nothing'}. Look at it and remove it yourself."}
 
 
 def brief(result):
     """What a step found, without the paths and lists that the snapshots hold."""
     words = ["ok" if result["ok"] else "LOOK"]
-    for key in ("seconds", "digest", "sha256", "state", "message", "still_a_placeholder", "pending"):
+    for key in ("seconds", "digest", "sha256", "state", "message", "still_a_placeholder", "pending",
+                "elsewhere"):
         if result.get(key) not in (None, [], ""):
             value = result[key]
             words.append(f"{key.replace('_', ' ')} {', '.join(value) if isinstance(value, list) else value}")
@@ -1113,7 +1177,7 @@ def main():
         guided.add_argument("--version", help="a published version, the current one by default")
         guided.set_defaults(run=function)
         if name == "canvas":
-            guided.add_argument("--seconds", type=int, default=15, help="length of each gesture")
+            guided.add_argument("--seconds", type=int, default=15, help="measured length of each gesture")
     steps = commands.add_parser("sync").add_subparsers(dest="step", required=True)
 
     def step(name, call=None, file=False, text=False, timeout=None):
@@ -1132,9 +1196,11 @@ def main():
         return one
 
     for one in (step("check"), step("prepare", prepare, timeout=900)):
-        one.add_argument("--provider", choices=["icloud", "dropbox", "local"], required=True,
-                         help="local is a rehearsal on one Mac and proves nothing about a provider")
-        one.add_argument("--root", type=Path, help="the provider's folder, if it is not found")
+        one.add_argument("--provider", type=provider_name, required=True, metavar="NAME",
+                         help="icloud, dropbox, or another one by its name, such as Syncthing. "
+                              "local is a rehearsal on one Mac and proves nothing about a provider")
+        one.add_argument("--root", type=Path,
+                         help="the provider's folder. Only icloud and dropbox are found without it")
     one.add_argument("--client", choices=["A", "B"], required=True)
     one.add_argument("--version", help="a published version, the current one by default")
     step("exclude", exclude)

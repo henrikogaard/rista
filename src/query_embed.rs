@@ -222,6 +222,8 @@ impl Render for QueryView {
                 let workspace = workspace.clone();
                 div()
                     .id(result.path.to_string_lossy().to_string())
+                    .debug_selector(|| format!("query-{}", result.relative_path))
+                    .map(|row| crate::app::takes_press(row, &workspace))
                     .w_full()
                     .px_1()
                     .py_0p5()

@@ -43,10 +43,10 @@ impl Workspace {
     }
 
     pub(super) fn unsaved_for_move(
-        &mut self,
+        &self,
         root: &Path,
         cx: &mut Context<Self>,
-    ) -> Option<Vec<Unsaved>> {
+    ) -> Result<Vec<Unsaved>, SharedString> {
         let peers = cx.global::<crate::windows::WindowManager>().records.clone();
         let mut unsaved = Vec::new();
         self.collect_unsaved(root, &mut unsaved, cx);
@@ -57,28 +57,30 @@ impl Workspace {
                 })
             });
             if !matches!(result, Ok(Ok(()))) {
-                self.note_problem(
-                    self.tr(
+                return Err(self
+                    .tr(
                         "Could not check another window.",
                         "Kunne ikke kontrollere et annet vindu.",
-                    ),
-                    cx,
-                );
-                return None;
+                    )
+                    .into());
             }
         }
 
-        Some(unsaved)
+        Ok(unsaved)
     }
 
+    /// Says that it is done. The caller tells why it is not, since the field
+    /// the name was typed in may still be open.
     pub(super) fn move_with_links(
         &mut self,
         source: PathBuf,
         destination: PathBuf,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        if let Some(plan) = self.commit_move(&source, &destination, None, window, cx) {
+    ) -> Result<(), SharedString> {
+        let moved = self.try_move(&source, &destination, None, None, window, cx)?;
+        self.name_settled(&source, cx);
+        if let Some(plan) = moved {
             let moved = plan.clone();
             self.move_undo.push(plan);
             let message = if source.file_name() == destination.file_name() {
@@ -93,6 +95,7 @@ impl Workspace {
                 cx,
             );
         }
+        Ok(())
     }
 
     pub(super) fn commit_move(
@@ -115,18 +118,33 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Rc<MovePlan>> {
+        let moved = self.try_move(source, destination, undo, reviewed, window, cx);
+        moved.unwrap_or_else(|problem| {
+            self.note_problem(problem, cx);
+            None
+        })
+    }
+
+    /// `None` when there was nothing to move.
+    fn try_move(
+        &mut self,
+        source: &Path,
+        destination: &Path,
+        undo: Option<&MovePlan>,
+        reviewed: Option<&MovePlan>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<Option<Rc<MovePlan>>, SharedString> {
         if source == destination {
-            return None;
+            return Ok(None);
         }
         if crate::canvas::rejects_canvas_kind_change(source, destination, source.is_dir()) {
-            self.note_problem(
-                self.tr(
+            return Err(self
+                .tr(
                     "Renaming cannot convert between Canvas and text documents.",
                     "Et nytt filnavn kan ikke konvertere mellom Canvas- og tekstdokumenter.",
-                ),
-                cx,
-            );
-            return None;
+                )
+                .into());
         }
         let Some(root) = self
             .vault
@@ -136,7 +154,7 @@ impl Workspace {
             .filter(|root| source.starts_with(root))
         else {
             if reviewed.is_some() {
-                return None;
+                return Ok(None);
             }
             // An editable standalone title can still be renamed in its own directory.
             if let Some(dir) = source
@@ -146,14 +164,12 @@ impl Workspace {
                 if crate::explorer::move_entry(dir, source, destination).is_ok() {
                     self.repoint_moved_entry(source, destination, &[], window, cx);
                     self.note_status(self.tr("Renamed", "Navnet er endret"), cx);
-                    return None;
+                    return Ok(None);
                 }
             }
-            self.note_problem(
-                self.tr("Cannot rename this file.", "Kan ikke endre filnavnet."),
-                cx,
-            );
-            return None;
+            return Err(self
+                .tr("Cannot rename this file.", "Kan ikke endre filnavnet.")
+                .into());
         };
 
         let peers = cx.global::<crate::windows::WindowManager>().records.clone();
@@ -188,8 +204,7 @@ impl Workspace {
                     ),
                     _ => error.message(self.settings.language == Language::Norwegian),
                 };
-                self.note_problem(message, cx);
-                return None;
+                return Err(message.into());
             }
         };
         let changed = plan.changed_files().collect::<Vec<_>>();
@@ -208,7 +223,7 @@ impl Workspace {
                 })
             });
         }
-        Some(Rc::new(plan))
+        Ok(Some(Rc::new(plan)))
     }
 
     pub(super) fn render_explorer_controls(&self, cx: &mut Context<Self>) -> Div {
@@ -346,8 +361,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.vault
-            .update(cx, |vault, cx| vault.refresh_after_move(changed, cx));
+        self.vault.update(cx, |vault, cx| {
+            vault.follow_move(source, destination, changed, cx)
+        });
         self.follow_moved_entry(source, destination, changed, window, cx);
     }
 
@@ -464,10 +480,20 @@ impl Workspace {
         if self.sidebar_hidden() {
             self.on_toggle_sidebar(&ToggleSidebar, window, cx);
         }
+        let shown = match &self.folder {
+            Some(page) => Some(page.path.clone()),
+            None => self.active_document_path(cx),
+        };
         let tree = self.vault.read(cx).tree.clone();
         tree.update(cx, |tree, cx| {
-            if tree.selected_item().is_none() && tree.entry(0).is_some() {
-                tree.set_selected_index(Some(0), cx);
+            // The row of what is open, or of the folded folder it is in.
+            let row = |path: &Path| tree.index_of(&path.to_string_lossy().into_owned().into());
+            let open = (shown.as_deref()).and_then(|path| path.ancestors().find_map(row));
+            let first = || tree.selected_index().or(tree.entry(0).map(|_| 0));
+            if !tree.focus_handle(cx).is_focused(window) {
+                if let Some(ix) = open.or_else(first) {
+                    tree.set_selected_index(Some(ix), cx);
+                }
             }
             if let Some(ix) = tree
                 .selected_item()
@@ -514,6 +540,10 @@ impl Workspace {
         }
         self.peek = None;
         self.reveal_file(&path, cx);
+        // F2 and the arrows go on from the row, also after the menu.
+        let row = path.to_string_lossy().into_owned().into();
+        self.vault
+            .update(cx, |vault, cx| vault.choose_row(Some(row), cx));
         let name = tree_name(&path);
         self.tree_rename_input.update(cx, |field, cx| {
             field.set_value(name, window, cx);
@@ -525,8 +555,16 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Enter or a click elsewhere: the name is kept if it is a new one that
-    /// can be used. `keys` hands the keys back to the tree.
+    /// Focus that went elsewhere keeps the name, as a file manager does.
+    pub(super) fn tree_name_left(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.name_left(&self.tree_rename_input, window, cx) {
+            self.commit_tree_rename(false, window, cx);
+        }
+    }
+
+    /// The name is kept if it is a new one that can be used. `keys`, for Enter,
+    /// hands the keys back to the tree, or leaves them in the field when the
+    /// name is refused.
     pub(super) fn commit_tree_rename(
         &mut self,
         keys: bool,
@@ -538,18 +576,26 @@ impl Workspace {
         };
         cx.notify();
         let typed = self.tree_rename_input.read(cx).value().to_string();
-        if typed.trim() != tree_name(&path) {
+        let name = tree_name(&path);
+        // The name of the file can itself end in a space.
+        if typed != name && typed.trim() != name {
             let moved = if typed.contains(['/', '\\']) {
                 Err(SharedString::from(self.tr(
                     "A name cannot hold a slash. Use Move… to put it in another folder.",
                     "Et navn kan ikke inneholde skråstrek. Bruk Flytt… for å legge det i en annen mappe.",
                 )))
             } else {
-                self.commit_rename(path, &typed, window, cx)
+                self.commit_rename(path.clone(), &typed, window, cx)
             };
             if let Err(problem) = moved {
-                self.note_problem(problem, cx);
+                self.note_refused_name(path.clone(), problem, cx);
+                if keys {
+                    self.tree_rename = Some(path);
+                    return;
+                }
             }
+        } else {
+            self.name_settled(&path, cx);
         }
         if keys {
             self.focus_tree(window, cx);
@@ -558,7 +604,8 @@ impl Workspace {
 
     /// Escape: the name stays as it was.
     pub(super) fn cancel_tree_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tree_rename.take().is_some() {
+        if let Some(path) = self.tree_rename.take() {
+            self.name_settled(&path, cx);
             self.focus_tree(window, cx);
             cx.notify();
         }
@@ -680,6 +727,11 @@ impl Workspace {
             PathPicker::Browse => self.tr("Browse this folder…", "Bla i denne mappen…"),
             PathPicker::InboxDestination(_) => self.tr("Move to folder…", "Flytt til mappe…"),
         };
+        let name = match &picker {
+            PathPicker::Quick(_) => self.tr("Files and folders", "Filer og mapper"),
+            PathPicker::Browse => self.tr("Folder contents", "Innhold i mappen"),
+            PathPicker::InboxDestination(_) => self.tr("Move from Inbox", "Flytt fra innboksen"),
+        };
         let items: Vec<_> = paths
             .iter()
             .map(|path| discovery::path_item(path, Some(&root)))
@@ -691,7 +743,7 @@ impl Workspace {
             _ => None,
         };
         let paths = Rc::new(paths);
-        window.open_dialog(cx, move |dialog, _, _| {
+        let picker = window.open_dialog(cx, move |dialog, window, _| {
             let paths = paths.clone();
             let view = view.clone();
             let picker = picker.clone();
@@ -700,19 +752,14 @@ impl Workspace {
             let command = Command::new(&state)
                 .placeholder(title)
                 .group(CommandGroup::new().items(items.clone()))
-                .max_h(px(420.))
                 .empty(move |_, _, cx| {
-                    div()
-                        .w_full()
-                        .px_3()
-                        .py_4()
-                        .text_label()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(language.text(
-                            "No matches. Try a shorter name or part of a path.",
-                            "Ingen treff. Prøv et kortere navn eller en del av stien.",
-                        ))
+                    let words = language.text(
+                        "No matches. Try a shorter name or part of a path.",
+                        "Ingen treff. Prøv et kortere navn eller en del av stien.",
+                    );
+                    discovery::no_match(words, cx)
                 });
+            let command = discovery::fit(command, px(420.), window);
             let command = command.on_confirm(move |index, window, cx| {
                 let Some(path) = paths.get(index.row).cloned() else {
                     return;
@@ -729,13 +776,13 @@ impl Workspace {
                     });
                 });
             });
-            let dialog = discovery::picker_dialog(dialog);
-            if quick {
-                dialog.child(discovery::Picker::Files.render(&picker_view, &state, command))
-            } else {
-                dialog.child(command)
-            }
+            let picker = match quick {
+                true => discovery::Picker::Files.render(&picker_view, &state, command),
+                false => discovery::heard(&state, command),
+            };
+            discovery::picker_dialog(dialog, name, picker)
         });
+        self.picker = Some(picker);
         window.defer(cx, move |window, cx| {
             focus.update(cx, |state, cx| {
                 if let Some(query) = seed {

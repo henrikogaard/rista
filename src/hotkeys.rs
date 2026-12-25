@@ -884,11 +884,7 @@ fn action_for(spec: CommandSpec) -> Box<dyn Action> {
     }
 }
 
-fn binding_for(
-    spec: CommandSpec,
-    shortcut: &str,
-    mapper: &dyn PlatformKeyboardMapper,
-) -> Result<KeyBinding, HotkeyNotice> {
+fn binding_for(spec: CommandSpec, shortcut: &str, cx: &App) -> Result<KeyBinding, HotkeyNotice> {
     if shortcut.trim().is_empty() {
         return Err(HotkeyNotice::InvalidShortcut(spec.id.to_string()));
     }
@@ -897,15 +893,28 @@ fn binding_for(
         .map(|context| KeyBindingContextPredicate::parse(context).map(Rc::new))
         .transpose()
         .map_err(|_| HotkeyNotice::InvalidShortcut(spec.id.to_string()))?;
-    KeyBinding::load(shortcut, action_for(spec), context, false, None, mapper)
+    KeyBinding::load(shortcut, action_for(spec), context, false, None, cx)
         .map_err(|_| HotkeyNotice::InvalidShortcut(spec.id.to_string()))
+}
+
+/// One keystroke of a shortcut. `secondary` is Command on a Mac and Control on
+/// the other systems.
+pub(crate) fn parse_keystroke(stroke: &str) -> Result<Keystroke, InvalidKeystrokeError> {
+    const OS: OperatingSystem = if cfg!(target_os = "macos") {
+        OperatingSystem::Mac
+    } else if cfg!(windows) {
+        OperatingSystem::Windows
+    } else {
+        OperatingSystem::Linux
+    };
+    Keystroke::parse_with_os(stroke, OS)
 }
 
 fn parse_keystrokes(shortcut: &str) -> Result<Vec<Keystroke>, HotkeyNotice> {
     let strokes = shortcut
         .split_whitespace()
         .map(|stroke| {
-            Keystroke::parse(stroke).map_err(|_| HotkeyNotice::InvalidShortcut(String::new()))
+            parse_keystroke(stroke).map_err(|_| HotkeyNotice::InvalidShortcut(String::new()))
         })
         .collect::<Result<Vec<_>, _>>()?;
     if strokes.is_empty() {
@@ -946,7 +955,7 @@ fn validate_conflicts(
     defaults: &[KeyBinding],
     internal: &[KeyBinding],
     config: &KeymapConfig,
-    mapper: &dyn PlatformKeyboardMapper,
+    cx: &App,
 ) -> Result<(), HotkeyNotice> {
     let all_commands = commands();
     for command in all_commands.iter().copied() {
@@ -988,7 +997,7 @@ fn validate_conflicts(
             return Err(HotkeyNotice::Conflict(command.id, None));
         }
 
-        let _ = binding_for(command, custom, mapper)?;
+        let _ = binding_for(command, custom, cx)?;
     }
     Ok(())
 }
@@ -998,9 +1007,9 @@ fn resolve_bindings(
     defaults: &[KeyBinding],
     internal: &[KeyBinding],
     config: &KeymapConfig,
-    mapper: &dyn PlatformKeyboardMapper,
+    cx: &App,
 ) -> Result<Vec<KeyBinding>, HotkeyNotice> {
-    validate_conflicts(framework, defaults, internal, config, mapper)?;
+    validate_conflicts(framework, defaults, internal, config, cx)?;
     let mut resolved = framework
         .iter()
         .filter(|binding| !binding_is_overridden(binding, config))
@@ -1016,13 +1025,13 @@ fn resolve_bindings(
     for (id, shortcut) in &config.bindings {
         if let Some(shortcut) = shortcut {
             let spec = command(id).ok_or_else(|| HotkeyNotice::UnknownCommand(id.clone()))?;
-            resolved.push(binding_for(spec, shortcut, mapper)?);
+            resolved.push(binding_for(spec, shortcut, cx)?);
         }
     }
     // Some layouts have a dedicated + key. Keep the existing = shortcut
     // and give custom bindings (including unbinding Zoom In) precedence.
     if !config.bindings.contains_key("zoom_in") {
-        let plus = binding_for(command("zoom_in").unwrap(), "secondary-+", mapper)?;
+        let plus = binding_for(command("zoom_in").unwrap(), "secondary-+", cx)?;
         let sequence = binding_sequence(&plus);
         if !resolved
             .iter()
@@ -1034,11 +1043,11 @@ fn resolve_bindings(
     Ok(resolved)
 }
 
-fn default_bindings(mapper: &dyn PlatformKeyboardMapper) -> Result<Vec<KeyBinding>, HotkeyNotice> {
+fn default_bindings(cx: &App) -> Result<Vec<KeyBinding>, HotkeyNotice> {
     ACTION_COMMANDS
         .iter()
         .filter_map(|spec| spec.default.map(|shortcut| (*spec, shortcut)))
-        .map(|(spec, shortcut)| binding_for(spec, shortcut, mapper))
+        .map(|(spec, shortcut)| binding_for(spec, shortcut, cx))
         .collect()
 }
 
@@ -1127,20 +1136,12 @@ fn rebuild_runtime(
     config: &KeymapConfig,
     cx: &App,
 ) -> Result<Vec<KeyBinding>, HotkeyNotice> {
-    rebuild_runtime_with_mapper(runtime, config, cx.keyboard_mapper().as_ref())
-}
-
-fn rebuild_runtime_with_mapper(
-    runtime: &HotkeyRuntime,
-    config: &KeymapConfig,
-    mapper: &dyn PlatformKeyboardMapper,
-) -> Result<Vec<KeyBinding>, HotkeyNotice> {
     resolve_bindings(
         &runtime.framework,
         &runtime.defaults,
         &runtime.internal,
         config,
-        mapper,
+        cx,
     )
 }
 
@@ -1185,7 +1186,7 @@ fn apply_runtime(cx: &mut App, config: KeymapConfig, warning: Option<HotkeyNotic
         &runtime.defaults,
         &runtime.internal,
         &config,
-        cx.keyboard_mapper().as_ref(),
+        cx,
     )
     .unwrap_or_else(|_| {
         runtime
@@ -1203,10 +1204,43 @@ fn apply_runtime(cx: &mut App, config: KeymapConfig, warning: Option<HotkeyNotic
     state.warning = warning;
 }
 
+/// Keys that `gpui-kit` took after people had chosen their own. A saved
+/// shortcut on one of them would be refused, and the whole file with it. In
+/// Vim's Normal mode Control-H and Control-K would delete text, and the menu of
+/// the editor is made ready by the click that opens it, not by Shift-F10.
+const LATER_KIT_KEYS: &[&str] = if cfg!(target_os = "macos") {
+    &[
+        "ctrl-b",
+        "ctrl-f",
+        "ctrl-h",
+        "ctrl-k",
+        "shift-f10",
+        "shift-pageup",
+        "shift-pagedown",
+    ]
+} else {
+    &[
+        "ctrl-insert",
+        "shift-insert",
+        "shift-f10",
+        "shift-pageup",
+        "shift-pagedown",
+    ]
+};
+
+/// What the kit binds, without [`LATER_KIT_KEYS`].
+fn framework_bindings(cx: &App) -> Vec<KeyBinding> {
+    let later = LATER_KIT_KEYS.iter().flat_map(|key| parse_keystrokes(key));
+    let later = later.collect::<Vec<_>>();
+    let mut bindings = Vec::new();
+    bindings.extend(cx.key_bindings().borrow().bindings().cloned());
+    bindings.retain(|binding| !later.contains(&binding_sequence(binding)));
+    bindings
+}
+
 pub(crate) fn initialize(cx: &mut App, internal: Vec<KeyBinding>) {
-    let framework = cx.key_bindings().borrow().bindings().cloned().collect();
-    let defaults = default_bindings(cx.keyboard_mapper().as_ref())
-        .expect("built-in shortcut definitions must be valid");
+    let framework = framework_bindings(cx);
+    let defaults = default_bindings(cx).expect("built-in shortcut definitions must be valid");
     let mut runtime = HotkeyRuntime {
         framework,
         defaults,
@@ -1228,7 +1262,7 @@ pub(crate) fn initialize(cx: &mut App, internal: Vec<KeyBinding>) {
         &runtime.defaults,
         &runtime.internal,
         &runtime.config,
-        cx.keyboard_mapper().as_ref(),
+        cx,
     )
     .expect("default key bindings must be valid");
     replace_bindings(cx, resolved);
@@ -1241,7 +1275,7 @@ pub(crate) fn shortcut_label(cx: &App, id: &str) -> Option<String> {
         shortcut(cx, id)?
             .split_whitespace()
             .map(|stroke| {
-                Keystroke::parse(stroke)
+                parse_keystroke(stroke)
                     .ok()
                     .map(|key| gpui_kit::component::kbd::Kbd::format(&key))
             })
@@ -1393,12 +1427,7 @@ fn commit_config(cx: &mut App, config: KeymapConfig) -> Result<(), HotkeyNotice>
             rebuild_runtime(&runtime, &scoped, cx)?;
         }
     }
-    let bindings = prepare_config_commit(
-        &runtime,
-        &config,
-        &keymap_path(),
-        cx.keyboard_mapper().as_ref(),
-    )?;
+    let bindings = prepare_config_commit(&runtime, &config, &keymap_path(), cx)?;
     replace_bindings(cx, bindings);
     let state = cx.global_mut::<HotkeyRuntime>();
     state.active = config.clone();
@@ -1458,14 +1487,14 @@ fn prepare_config_commit(
     runtime: &HotkeyRuntime,
     config: &KeymapConfig,
     path: &Path,
-    mapper: &dyn PlatformKeyboardMapper,
+    cx: &App,
 ) -> Result<Vec<KeyBinding>, HotkeyNotice> {
     let bindings = resolve_bindings(
         &runtime.framework,
         &runtime.defaults,
         &runtime.internal,
         config,
-        mapper,
+        cx,
     )?;
     atomic_write(path, config).map_err(|_| HotkeyNotice::SaveFailed)?;
     Ok(bindings)
@@ -1513,7 +1542,7 @@ pub(crate) fn reload(cx: &mut App) {
             &runtime.defaults,
             &runtime.internal,
             &config,
-            cx.keyboard_mapper().as_ref(),
+            cx,
         ) {
             Ok(bindings) => {
                 replace_bindings(cx, bindings);
@@ -1532,11 +1561,12 @@ pub(crate) fn reload(cx: &mut App) {
 mod tests {
     use super::merge_imported_config;
     use super::{
-        binding_sequence, command, commands, default_bindings, effective_shortcut, input,
-        parse_config, parse_keystrokes, prepare_config_commit, read_config,
-        rebuild_runtime_with_mapper, resolve_bindings, DummyKeyboardMapper, HotkeyNotice,
-        HotkeyRuntime, KeyBinding, KeymapConfig, ACTION_COMMANDS,
+        binding_sequence, command, commands, default_bindings, effective_shortcut,
+        framework_bindings, input, parse_config, parse_keystrokes, prepare_config_commit,
+        read_config, rebuild_runtime, resolve_bindings, App, HotkeyNotice, HotkeyRuntime,
+        KeyBinding, KeymapConfig, ACTION_COMMANDS, LATER_KIT_KEYS,
     };
+    use gpui_kit::TestAppContext;
     use std::collections::BTreeMap;
     use std::fs;
     use std::path::PathBuf;
@@ -1545,12 +1575,26 @@ mod tests {
         std::env::temp_dir().join(format!("rista-hotkeys-{name}-{}", std::process::id()))
     }
 
-    fn mapper() -> DummyKeyboardMapper {
-        DummyKeyboardMapper
+    fn test_bindings(cx: &App) -> Vec<KeyBinding> {
+        default_bindings(cx).unwrap()
     }
 
-    fn test_bindings() -> Vec<KeyBinding> {
-        default_bindings(&mapper()).unwrap()
+    /// A shortcut that is refused takes the whole file with it.
+    #[gpui_kit::test]
+    fn shortcuts_saved_before_the_kit_took_their_key_still_work(cx: &mut TestAppContext) {
+        let cx = &mut cx.app.borrow_mut();
+        gpui_kit::init(cx);
+        let framework = framework_bindings(cx);
+        let defaults = test_bindings(cx);
+        for key in LATER_KIT_KEYS {
+            let source = format!(r#"{{"version":1,"bindings":{{"toggle_theme":"{key}"}}}}"#);
+            let config = parse_config(&source).unwrap();
+            let resolved = resolve_bindings(&framework, &defaults, &[], &config, cx);
+            assert!(resolved.is_ok(), "{key}: {:?}", resolved.err());
+        }
+        // Find is the kit's own, and stays.
+        let find = parse_keystrokes("secondary-f").unwrap();
+        assert!(framework.iter().any(|b| binding_sequence(b) == find));
     }
 
     #[test]
@@ -1602,11 +1646,12 @@ mod tests {
         }
     }
 
-    #[test]
-    fn note_zoom_plus_respects_rebindings_and_explicit_unbinding() {
-        let defaults = test_bindings();
+    #[gpui_kit::test]
+    fn note_zoom_plus_respects_rebindings_and_explicit_unbinding(cx: &mut TestAppContext) {
+        let cx = &cx.app.borrow();
+        let defaults = test_bindings(cx);
         let has_plus = |config: &KeymapConfig| {
-            resolve_bindings(&[], &defaults, &[], config, &mapper())
+            resolve_bindings(&[], &defaults, &[], config, cx)
                 .unwrap()
                 .iter()
                 .any(|b| {
@@ -1624,11 +1669,14 @@ mod tests {
         }
     }
 
-    #[test]
-    fn hiding_tools_filters_native_menus_and_remapped_actions_without_losing_bindings() {
+    #[gpui_kit::test]
+    fn hiding_tools_filters_native_menus_and_remapped_actions_without_losing_bindings(
+        cx: &mut TestAppContext,
+    ) {
+        let cx = &cx.app.borrow();
         let config = parse_config(r#"{"version":1,"bindings":{"toggle_agent_panel":"cmd-alt-8","open_command_palette":"cmd-alt-9"}}"#).unwrap();
-        let defaults = test_bindings();
-        let resolve = || resolve_bindings(&[], &defaults, &[], &config, &mapper()).unwrap();
+        let defaults = test_bindings(cx);
+        let resolve = || resolve_bindings(&[], &defaults, &[], &config, cx).unwrap();
         let mut visible = resolve();
         let bound = |bindings: &[KeyBinding], key: &str| {
             bindings
@@ -1678,10 +1726,11 @@ mod tests {
         );
     }
 
-    #[test]
-    fn sentence_focus_defaults_yield_to_existing_keymaps() {
+    #[gpui_kit::test]
+    fn sentence_focus_defaults_yield_to_existing_keymaps(cx: &mut TestAppContext) {
+        let cx = &cx.app.borrow();
         let config = parse_config(r#"{"version":1,"bindings":{"save":"secondary-alt-j","toggle_typewriter_mode":"ctrl-9"}}"#).unwrap();
-        resolve_bindings(&[], &test_bindings(), &[], &config, &mapper()).unwrap();
+        resolve_bindings(&[], &test_bindings(cx), &[], &config, cx).unwrap();
         assert_eq!(
             effective_shortcut(&config, "save").as_deref(),
             Some("secondary-alt-j")
@@ -1749,13 +1798,15 @@ mod tests {
         );
     }
 
-    #[test]
-    fn hotkey_override_unbind_and_reset_rebuild_from_the_framework_snapshot() {
-        let mapper = mapper();
+    #[gpui_kit::test]
+    fn hotkey_override_unbind_and_reset_rebuild_from_the_framework_snapshot(
+        cx: &mut TestAppContext,
+    ) {
+        let cx = &cx.app.borrow();
         let framework = vec![KeyBinding::new("cmd-f", input::Search, None)];
-        let defaults = test_bindings();
+        let defaults = test_bindings(cx);
         let config = parse_config(r#"{"version":1,"bindings":{"find_in_note":"ctrl-f"}}"#).unwrap();
-        let overridden = resolve_bindings(&framework, &defaults, &[], &config, &mapper).unwrap();
+        let overridden = resolve_bindings(&framework, &defaults, &[], &config, cx).unwrap();
         assert!(overridden.iter().any(|binding| {
             binding.action().partial_eq(&input::Search)
                 && binding_sequence(binding) == parse_keystrokes("ctrl-f").unwrap()
@@ -1766,36 +1817,25 @@ mod tests {
         }));
 
         let unbound = parse_config(r#"{"version":1,"bindings":{"find_in_note":null}}"#).unwrap();
-        let result = resolve_bindings(&framework, &defaults, &[], &unbound, &mapper).unwrap();
+        let result = resolve_bindings(&framework, &defaults, &[], &unbound, cx).unwrap();
         assert!(!result
             .iter()
             .any(|binding| binding.action().partial_eq(&input::Search)));
 
-        let reset = resolve_bindings(
-            &framework,
-            &defaults,
-            &[],
-            &KeymapConfig::default(),
-            &mapper,
-        )
-        .unwrap();
+        let reset =
+            resolve_bindings(&framework, &defaults, &[], &KeymapConfig::default(), cx).unwrap();
         assert!(reset
             .iter()
             .any(|binding| binding.action().partial_eq(&input::Search)));
-        let repeated = resolve_bindings(
-            &framework,
-            &defaults,
-            &[],
-            &KeymapConfig::default(),
-            &mapper,
-        )
-        .unwrap();
+        let repeated =
+            resolve_bindings(&framework, &defaults, &[], &KeymapConfig::default(), cx).unwrap();
         assert_eq!(reset.len(), repeated.len());
     }
 
-    #[test]
-    fn hotkey_new_file_menu_binding_tracks_override_unbind_and_reset() {
-        let defaults = test_bindings();
+    #[gpui_kit::test]
+    fn hotkey_new_file_menu_binding_tracks_override_unbind_and_reset(cx: &mut TestAppContext) {
+        let cx = &cx.app.borrow();
+        let defaults = test_bindings(cx);
         for (source, expected) in [
             (
                 r#"{"version":1,"bindings":{"new_file":"secondary-alt-n"}}"#,
@@ -1805,7 +1845,7 @@ mod tests {
             (r#"{"version":1,"bindings":{}}"#, Some("secondary-n")),
         ] {
             let config = parse_config(source).unwrap();
-            let bindings = resolve_bindings(&[], &defaults, &[], &config, &mapper()).unwrap();
+            let bindings = resolve_bindings(&[], &defaults, &[], &config, cx).unwrap();
             let keymap = gpui_kit::Keymap::new(bindings);
             let bindings = keymap.bindings_for_action(&crate::actions::NewFile);
             let sequences = bindings.map(binding_sequence).collect::<Vec<_>>();
@@ -1831,15 +1871,16 @@ mod tests {
         let _ = fs::remove_file(path);
     }
 
-    #[test]
-    fn hotkey_atomic_write_failure_preserves_existing_saved_bytes() {
+    #[gpui_kit::test]
+    fn hotkey_atomic_write_failure_preserves_existing_saved_bytes(cx: &mut TestAppContext) {
+        let cx = &cx.app.borrow();
         let parent = test_path("write-failure");
         let bytes = b"saved keymap bytes";
         fs::write(&parent, bytes).unwrap();
         let target = parent.join("keymap.json");
         let runtime = HotkeyRuntime {
             framework: Vec::new(),
-            defaults: test_bindings(),
+            defaults: test_bindings(cx),
             internal: Vec::new(),
             config: KeymapConfig::default(),
             active: KeymapConfig::default(),
@@ -1848,7 +1889,7 @@ mod tests {
         };
         let before = runtime.config.clone();
         assert!(matches!(
-            prepare_config_commit(&runtime, &KeymapConfig::default(), &target, &mapper()),
+            prepare_config_commit(&runtime, &KeymapConfig::default(), &target, cx),
             Err(HotkeyNotice::SaveFailed)
         ));
         assert_eq!(runtime.config, before);
@@ -1856,9 +1897,10 @@ mod tests {
         let _ = fs::remove_file(parent);
     }
 
-    #[test]
-    fn discovery_menus_and_hints_follow_swapped_and_unbound_vault_keys() {
-        let defaults = test_bindings();
+    #[gpui_kit::test]
+    fn discovery_menus_and_hints_follow_swapped_and_unbound_vault_keys(cx: &mut TestAppContext) {
+        let cx = &cx.app.borrow();
+        let defaults = test_bindings(cx);
         let app = KeymapConfig::default();
         for source in [
             r#"{"version":1,"bindings":{"quick_open":"secondary-k","open_command_palette":"secondary-p"}}"#,
@@ -1866,7 +1908,7 @@ mod tests {
         ] {
             let overrides = parse_config(source).unwrap().bindings;
             let config = merge_imported_config(app.clone(), &overrides).unwrap();
-            let bindings = resolve_bindings(&[], &defaults, &[], &config, &mapper()).unwrap();
+            let bindings = resolve_bindings(&[], &defaults, &[], &config, cx).unwrap();
             let keymap = gpui_kit::Keymap::new(bindings);
             for language in [super::Language::English, super::Language::Norwegian] {
                 let menus = crate::menus(language, true);
@@ -1930,11 +1972,12 @@ mod tests {
         }
     }
 
-    #[test]
-    fn discovery_conflict_names_both_actions_in_each_language() {
+    #[gpui_kit::test]
+    fn discovery_conflict_names_both_actions_in_each_language(cx: &mut TestAppContext) {
+        let cx = &cx.app.borrow();
         let config =
             parse_config(r#"{"version":1,"bindings":{"quick_open":"secondary-k"}}"#).unwrap();
-        let notice = resolve_bindings(&[], &test_bindings(), &[], &config, &mapper())
+        let notice = resolve_bindings(&[], &test_bindings(cx), &[], &config, cx)
             .err()
             .expect("the palette already has this shortcut");
         for language in [super::Language::English, super::Language::Norwegian] {
@@ -1948,26 +1991,26 @@ mod tests {
         }
     }
 
-    #[test]
-    fn hotkey_normalized_modifier_aliases_conflict() {
-        let mapper = mapper();
-        let defaults = test_bindings();
+    #[gpui_kit::test]
+    fn hotkey_normalized_modifier_aliases_conflict(cx: &mut TestAppContext) {
+        let cx = &cx.app.borrow();
+        let defaults = test_bindings(cx);
         let config = parse_config(
             r#"{"version":1,"bindings":{"new_file":"ctrl-alt-z","open_file":"alt-ctrl-z"}}"#,
         )
         .unwrap();
         assert!(matches!(
-            resolve_bindings(&[], &defaults, &[], &config, &mapper),
+            resolve_bindings(&[], &defaults, &[], &config, cx),
             Err(HotkeyNotice::Conflict(..))
         ));
     }
 
-    #[test]
-    fn hotkey_rebuild_retains_contextual_framework_and_internal_bindings() {
-        let mapper = mapper();
+    #[gpui_kit::test]
+    fn hotkey_rebuild_retains_contextual_framework_and_internal_bindings(cx: &mut TestAppContext) {
+        let cx = &cx.app.borrow();
         let framework = vec![KeyBinding::new("cmd-f", input::Search, Some("Editor"))];
         let internal = crate::internal_keymap();
-        let defaults = test_bindings();
+        let defaults = test_bindings(cx);
         let runtime = HotkeyRuntime {
             framework: framework.clone(),
             defaults: defaults.clone(),
@@ -1978,7 +2021,7 @@ mod tests {
             vault_warning: None,
         };
         let config = parse_config(r#"{"version":1,"bindings":{"new_file":"ctrl-alt-z"}}"#).unwrap();
-        let rebuilt = rebuild_runtime_with_mapper(&runtime, &config, &mapper).unwrap();
+        let rebuilt = rebuild_runtime(&runtime, &config, cx).unwrap();
         for baseline in framework.iter().chain(internal.iter()) {
             let predicate = baseline.predicate().unwrap();
             assert!(rebuilt.iter().any(|binding| {
@@ -1991,15 +2034,15 @@ mod tests {
         }
     }
 
-    #[test]
-    fn hotkey_conflicts_reject_equal_and_prefix_collisions() {
-        let mapper = mapper();
-        let defaults = test_bindings();
+    #[gpui_kit::test]
+    fn hotkey_conflicts_reject_equal_and_prefix_collisions(cx: &mut TestAppContext) {
+        let cx = &cx.app.borrow();
+        let defaults = test_bindings(cx);
         let unchanged_default =
             parse_config(r#"{"version":1,"bindings":{"new_file":"cmd-n","open_file":"cmd-n"}}"#)
                 .unwrap();
         assert!(matches!(
-            resolve_bindings(&[], &defaults, &[], &unchanged_default, &mapper),
+            resolve_bindings(&[], &defaults, &[], &unchanged_default, cx),
             Err(HotkeyNotice::Conflict(..))
         ));
         // `secondary` resolves like the defaults on every platform (Cmd on
@@ -2007,26 +2050,26 @@ mod tests {
         let equal =
             parse_config(r#"{"version":1,"bindings":{"new_file":"secondary-shift-n"}}"#).unwrap();
         assert!(matches!(
-            resolve_bindings(&[], &defaults, &[], &equal, &mapper),
+            resolve_bindings(&[], &defaults, &[], &equal, cx),
             Err(HotkeyNotice::Conflict(..))
         ));
         let prefix =
             parse_config(r#"{"version":1,"bindings":{"new_file":"secondary-k secondary-s"}}"#)
                 .unwrap();
         assert!(matches!(
-            resolve_bindings(&[], &defaults, &[], &prefix, &mapper),
+            resolve_bindings(&[], &defaults, &[], &prefix, cx),
             Err(HotkeyNotice::Conflict(..))
         ));
     }
 
-    #[test]
-    fn hotkey_custom_assignment_cannot_take_a_retained_framework_shortcut() {
-        let mapper = mapper();
+    #[gpui_kit::test]
+    fn hotkey_custom_assignment_cannot_take_a_retained_framework_shortcut(cx: &mut TestAppContext) {
+        let cx = &cx.app.borrow();
         let framework = vec![KeyBinding::new("cmd-f", input::Search, None)];
-        let defaults = test_bindings();
+        let defaults = test_bindings(cx);
         let config = parse_config(r#"{"version":1,"bindings":{"new_file":"cmd-f"}}"#).unwrap();
         assert!(matches!(
-            resolve_bindings(&framework, &defaults, &[], &config, &mapper),
+            resolve_bindings(&framework, &defaults, &[], &config, cx),
             Err(HotkeyNotice::Conflict(..))
         ));
     }

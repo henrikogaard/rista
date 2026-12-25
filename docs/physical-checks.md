@@ -8,7 +8,7 @@ section.
 | --- | --- | --- |
 | [Canvas](#canvas-on-a-trackpad) | Apple Silicon Mac with macOS 27 and a trackpad | #274 |
 | [Finder](#finder-in-a-temporary-account) | A Mac without Rísta and an administrator | #330 |
-| [Shared folder](#a-folder-shared-by-two-macs) | Two Macs signed in to the same provider | #407 |
+| [Shared folder](#a-folder-shared-by-two-macs) | Two Macs that share a folder through the same provider | #407 |
 | [iPhone](#iphone) | An iPhone with a signed build | #404 |
 | [iPad](#ipad) | An iPad with a signed build and a hardware keyboard | #405 |
 | [Android](#android-phone-and-tablet) | A phone and a tablet with a signed build | #406 |
@@ -28,18 +28,22 @@ python3 scripts/dev/acceptance.py canvas
 ```
 
 **Do.** Follow the prompts. A voice says when to start and stop, so your hands
-can stay on the trackpad. There are four gestures of 15 seconds: pan and pinch
+can stay on the trackpad. There are four gestures of 18 seconds: pan and pinch
 with the whole board in view, then pan and pinch where the cards can be read.
-Keep your fingers moving. After each one, write `no` if nothing stopped or
-jumped, or write what you saw. `again` repeats a gesture, and the first try
-stays in the result. Then drag one card at each zoom level, quit with ⌘Q and
-check both cards when the board opens again.
+Keep your fingers moving. The first 3 seconds after "Go" are not measured, so
+watch them closely: only you can see a stall there. After each gesture, write
+`no` if nothing stopped or jumped, or write what you saw. `again` repeats a
+gesture, and the first try stays in the result. Then drag one card at each zoom
+level, quit with ⌘Q and check both cards when the board opens again.
 
 **Recorded.** Mac, macOS, display size, scale and refresh rate, power source,
 trackpad, build, frames per second, the longest gap in each second, what you
 saw, the two moved cards and the file after reopening. The numbers come from
 `metalperftrace`, which macOS always keeps. It has one row per second, so it
-cannot tell a stall from a lifted finger or give the exact zoom level.
+cannot tell a stall from a lifted finger or give the exact zoom level. After a
+rest it counts no frames for about 2 seconds, although the board is drawn. The
+script lets you move for 3 seconds before it measures 15, and leaves out the
+first and last of those.
 
 **Pass.**
 
@@ -102,7 +106,10 @@ rm /Users/Shared/acceptance.py
 
 Follow [Two Macs and a provider](external-file-recovery.md#two-macs-and-a-provider)
 once for each provider and reconnect order. Most steps run over SSH. The guide
-lists the ones that need the screen, what is recorded and when it passes.
+lists the ones that need the screen, what is recorded and when it passes. One
+of the Macs can stay behind its lock screen.
+[Syncthing](external-file-recovery.md#the-run-with-syncthing) was run on
+24 December 2026. iCloud Drive has not been run.
 
 **Paste** the comparisons and the step report into #407.
 

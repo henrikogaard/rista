@@ -1,5 +1,6 @@
 use super::*;
 use crate::extensions::{self, Launcher, Localized, WorkingDirectory};
+use gpui_kit::component::live_region::LiveRegion;
 
 pub(super) struct TerminalTab {
     pub id: usize,
@@ -100,12 +101,12 @@ impl Workspace {
             })
             .collect();
         let place = context.as_deref().map(|path| {
-            root.as_deref()
-                .and_then(|root| path.strip_prefix(root).ok())
-                .filter(|rel| !rel.as_os_str().is_empty())
-                .unwrap_or(path)
-                .to_string_lossy()
-                .into_owned()
+            let place = crate::dialogs::shown_path(path, root.as_deref());
+            // The name of a group may not take a second line.
+            match place.char_indices().nth(48) {
+                Some((end, _)) => format!("{}…", &place[..end]),
+                None => place,
+            }
         });
         let tool_items: Vec<CommandItem> = tools
             .iter()
@@ -117,19 +118,13 @@ impl Workspace {
                     .label(name.clone())
                     .keywords([name.clone(), program.clone()])
                     .child(move |_, cx| {
-                        h_flex()
-                            .id("tool-result")
-                            .role(Role::Label)
-                            .aria_value(format!("{name} · {program}"))
-                            .w_full()
-                            .items_center()
-                            .gap_2()
+                        let line = h_flex()
                             .child(
                                 Icon::new(assets::IconName::Terminal)
                                     .size_4()
                                     .flex_shrink_0(),
                             )
-                            .child(div().flex_none().child(name.clone()))
+                            .child(div().min_w_0().truncate().child(name.clone()))
                             .child(
                                 div()
                                     .flex_1()
@@ -138,7 +133,9 @@ impl Workspace {
                                     .text_caption()
                                     .text_color(cx.theme().muted_foreground)
                                     .child(program.clone()),
-                            )
+                            );
+                        let beside = Some(program.clone()).filter(|program| *program != name);
+                        discovery::one_line("tool-result", &name, beside, line)
                     })
             })
             .collect();
@@ -162,9 +159,10 @@ impl Workspace {
         };
         let placeholder =
             language.text("Run a command-line tool…", "Kjør et kommandolinjeverktøy…");
-        let state = self.palette_state.clone();
+        let state = cx.new(|cx| CommandState::new(window, cx));
+        let focus = state.clone();
         let view = cx.entity();
-        window.open_dialog(cx, move |dialog, _, _| {
+        let picker = window.open_dialog(cx, move |dialog, window, _| {
             let picker = Command::new(&state)
                 .placeholder(placeholder)
                 .group(
@@ -178,15 +176,9 @@ impl Workspace {
                         .items(manage_items.clone()),
                 )
                 .empty(move |_, _, cx| {
-                    div()
-                        .w_full()
-                        .px_3()
-                        .py_4()
-                        .text_label()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(
-                            language.text("No tool by that name.", "Ingen verktøy med det navnet."),
-                        )
+                    let words =
+                        language.text("No tool by that name.", "Ingen verktøy med det navnet.");
+                    discovery::no_match(words, cx)
                 })
                 .footer({
                     let errors = errors.clone();
@@ -201,20 +193,27 @@ impl Workspace {
                                 ))
                                 .into_any_element();
                         }
-                        line.id("tools-warning")
-                            .role(Role::Status)
-                            .child(div().text_color(cx.theme().warning).child(format!(
-                                "{} ({failed})",
-                                language.text(
-                                    "Some extensions could not be loaded",
-                                    "Noen utvidelser kunne ikke lastes"
-                                ),
-                            )))
-                            .children(errors.iter().cloned())
-                            .into_any_element()
+                        let warning = format!(
+                            "{} ({failed})",
+                            language.text(
+                                "Some extensions could not be loaded",
+                                "Noen utvidelser kunne ikke lastes"
+                            ),
+                        );
+                        line.child(
+                            LiveRegion::new("tools-warning", warning)
+                                .text_color(cx.theme().warning),
+                        )
+                        .children(errors.iter().enumerate().map(|(ix, error)| {
+                            div()
+                                .id(("tools-error", ix))
+                                .role(Role::Label)
+                                .aria_value(error.clone())
+                                .child(error.clone())
+                        }))
+                        .into_any_element()
                     }
                 })
-                .max_h(px(420.))
                 .on_confirm({
                     let view = view.clone();
                     move |index, window, cx| {
@@ -234,16 +233,13 @@ impl Workspace {
                         });
                     }
                 });
-            discovery::picker_dialog(dialog)
-                .overlay_closable(true)
-                .child(div().w_full().child(picker))
+            let picker = discovery::fit(picker, px(420.), window);
+            let picker = discovery::heard(&state, picker);
+            discovery::picker_dialog(dialog, tools_label.clone(), picker).overlay_closable(true)
         });
-        let state = self.palette_state.clone();
+        self.picker = Some(picker);
         window.defer(cx, move |window, cx| {
-            state.update(cx, |state, cx| {
-                state.set_query(SharedString::default(), window, cx);
-                state.focus(window, cx);
-            });
+            focus.update(cx, |state, cx| state.focus(window, cx));
         });
     }
 
@@ -256,7 +252,7 @@ impl Workspace {
                 this.settings.language,
             )
         };
-        let mut menu = menu;
+        let mut menu = menu.accessibility_label(language.text("Start a tool", "Start et verktøy"));
         for tool in tools {
             let name = tool.name.text(language).to_string();
             menu = menu.item(menu_row(
@@ -393,15 +389,15 @@ impl Workspace {
                         Language::English => format!("Start {title}?"),
                         Language::Norwegian => format!("Starte {title}?"),
                     },
+                    language.text(
+                        "It can read and change files and use the network, just like you can. The folder below is where it starts, not a limit.",
+                        "Det kan lese og endre filer og bruke nettverket, akkurat som deg. Mappen under er bare der det starter, ikke en grense.",
+                    ),
                     language.text("Start", "Start"),
                     ButtonVariant::Primary,
                     language,
                     cx,
                 )
-                .description(language.text(
-                    "It can read and change files and use the network, just like you can. The folder below is where it starts, not a limit.",
-                    "Det kan lese og endre filer og bruke nettverket, akkurat som deg. Mappen under er bare der det starter, ikke en grense.",
-                ))
                 .child(crate::dialogs::facts(
                     [
                         (language.text("Command", "Kommando"), command.clone()),
@@ -503,7 +499,7 @@ impl Workspace {
                         div()
                             .id("terminal-started")
                             .role(Role::Label)
-                            .aria_label(format!(
+                            .aria_value(format!(
                                 "{} · {started}",
                                 self.tr("Started in", "Startet i")
                             ))

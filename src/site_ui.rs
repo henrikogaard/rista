@@ -7,6 +7,7 @@ use crate::{
     site::{Destination, Error, Selection, Site},
     vault::IgnoreFilters,
 };
+use gpui_kit::component::live_region::LiveRegion;
 use std::sync::Arc;
 
 struct SiteDialog {
@@ -24,6 +25,7 @@ struct SiteDialog {
     writing: bool,
     exported: bool,
     error: Option<String>,
+    first: FocusHandle,
 }
 
 impl Workspace {
@@ -39,6 +41,7 @@ impl Workspace {
         };
         let filters = vault.ignore_filters.clone();
         let workspace = cx.weak_entity();
+        let first = cx.focus_handle();
         let view = cx.new(|cx| {
             let mut dialog = SiteDialog {
                 workspace: workspace.clone(),
@@ -55,6 +58,7 @@ impl Workspace {
                 writing: false,
                 exported: false,
                 error: None,
+                first: first.clone(),
             };
             if let Some(note) = note {
                 dialog.start_with(note, cx);
@@ -82,6 +86,7 @@ impl Workspace {
                 })
                 .child(view.clone())
         });
+        window.defer(cx, move |window, cx| first.focus(window, cx));
     }
 }
 
@@ -150,7 +155,9 @@ impl SiteDialog {
                 this.writing = false;
                 match result {
                     Ok(value) => apply(this, value, cx),
-                    Err(error) => this.error = Some(message(error, this.language)),
+                    Err(error) => {
+                        this.error = crate::dialogs::refused(message(error, this.language), cx)
+                    }
                 }
                 cx.notify();
             });
@@ -258,7 +265,7 @@ impl SiteDialog {
                     this.preview = Some(folder);
                     cx.open_url(url.as_str());
                 } else {
-                    this.error = Some(message(Error::Write, this.language));
+                    this.error = crate::dialogs::refused(message(Error::Write, this.language), cx);
                 }
             },
             cx,
@@ -513,7 +520,7 @@ impl SiteDialog {
             human_size(bytes as u64)
         );
         v_flex().gap_3()
-            .child(div().id("site-summary").role(Role::Status).aria_label(summary.clone()).font_semibold().child(summary))
+            .child(LiveRegion::new("site-summary", summary).font_semibold())
             .child(l.text("Missing or excluded links and embeds get placeholders. Missing headings lose their link. Images are inline. Preview stays local until you close this dialog.",
                 "Manglende eller utelatte lenker og innebygginger får plassholdere. Lenker til manglende overskrifter blir tekst. Bilder bygges inn. Lokal forhåndsvisning varer til du lukker dialogen."))
             .child(self.review_list(rows, title, height, cx))
@@ -533,13 +540,7 @@ impl SiteDialog {
             let done = l.text("Site exported locally", "Nettstedet er eksportert lokalt");
             return v_flex()
                 .gap_3()
-                .child(
-                    div()
-                        .id("site-done")
-                        .role(Role::Status)
-                        .aria_label(done)
-                        .child(done),
-                )
+                .child(LiveRegion::new("site-done", done))
                 .child(path.display().to_string())
                 .child(
                     Button::new("site-show")
@@ -596,13 +597,7 @@ impl Render for SiteDialog {
             } else {
                 self.language.text("Preparing…", "Klargjør…")
             };
-            div().child(
-                div()
-                    .id("site-busy")
-                    .role(Role::Status)
-                    .aria_label(status)
-                    .child(status),
-            )
+            div().child(LiveRegion::new("site-busy", status))
         } else if let Some(site) = &self.review {
             if let Some(plan) = &self.destination {
                 self.confirm(site, plan, height, cx)
@@ -617,6 +612,7 @@ impl Render for SiteDialog {
             .gap(Metrics::get(cx).inset)
             .child(export_ui::export_kinds(
                 export_ui::ExportKind::Site,
+                (export_ui::ExportKind::Site, &self.first),
                 self.language,
                 &self.workspace,
                 self.busy,
@@ -625,14 +621,7 @@ impl Render for SiteDialog {
             ))
             .child(body)
             .when_some(self.error.clone(), |col, error| {
-                col.child(
-                    div()
-                        .id("site-error")
-                        .role(Role::Alert)
-                        .aria_label(error.clone())
-                        .text_color(cx.theme().danger)
-                        .child(error),
-                )
+                col.child(crate::dialogs::refusal("site-error", error, cx))
             })
     }
 }

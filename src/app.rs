@@ -37,8 +37,8 @@ use gpui_kit::base::Selectable;
 use gpui_kit::base::StyledExt;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::command::{Command, CommandGroup, CommandItem, CommandState};
-use gpui_kit::component::date_picker::{DatePicker, DatePickerEvent, DatePickerState, DateTime};
-use gpui_kit::component::dialog::DialogFooter;
+use gpui_kit::component::date_picker::{DatePicker, DatePickerEvent, DateTime};
+use gpui_kit::component::dialog::{DialogFooter, DialogId};
 use gpui_kit::component::input::{self, Editor, Input, InputState};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::list::ListItem;
@@ -52,7 +52,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::ops::Range;
@@ -123,7 +123,7 @@ mod sections;
 #[path = "site_ui.rs"]
 mod site_ui;
 #[path = "source_menu.rs"]
-mod source_menu;
+pub(crate) mod source_menu;
 #[path = "template_dialog.rs"]
 mod template_dialog;
 #[path = "template_workflows.rs"]
@@ -300,14 +300,30 @@ fn crowded_tabs(width: Pixels, count: usize, ui: Metrics) -> Option<(Pixels, Pix
     if count < 2 || width <= px(0.) || width + px(2.) >= stride * count {
         return None;
     }
-    let digits = count.ilog10() as usize + 1;
-    let picker = ui.icon + ui.label * digits + px(12.);
+    // The padding, the gap and the arrow grow with the text, like the digits.
+    let digits = count.ilog10() as f32 + 1.;
+    let picker = (ui.label + px(1.)) * (2.25 + 0.7 * digits);
     // Whole slots keep both neighbours legible on selection and resize.
     // The gap before the picker is the last slot's trailing gap.
     let available = width - picker;
     let slots = (available / stride).floor().max(1.);
     let tab = (available * slots.recip() - px(2.)).max(px(88.));
     Some((tab, picker))
+}
+
+/// The tab a key goes to from the tab at `at`, as in other lists of tabs.
+/// Return or Space shows what is there.
+pub(crate) fn tab_step(key: &gpui::Keystroke, at: usize, count: usize) -> Option<usize> {
+    if key.modifiers.modified() {
+        return None;
+    }
+    Some(match key.key.as_str() {
+        "left" => at.checked_sub(1).unwrap_or(count - 1),
+        "right" => (at + 1) % count,
+        "home" => 0,
+        "end" => count - 1,
+        _ => return None,
+    })
 }
 
 #[derive(Clone, Default)]
@@ -352,8 +368,9 @@ pub struct Workspace {
     settings_baseline: Settings,
     pub(crate) window_theme: theme::Snapshot,
     zen: bool,
-    palette_state: Entity<CommandState>,
     palette_sections: Vec<Vec<PaletteEntry>>,
+    /// The last list to choose from, such as quick open. It can have closed.
+    picker: Option<DialogId>,
     plugin_listing: Option<plugin_panel::Listing>,
     rename_input: Entity<InputState>,
     /// The file or folder being renamed in its row of the tree.
@@ -369,6 +386,13 @@ pub struct Workspace {
     /// written when it is up, so that nothing moves under the pointer and the
     /// click lands where it was made.
     pub(crate) pressed: bool,
+    /// That button went down on something in a note that does more than open
+    /// its text. See [`takes_press`].
+    pub(crate) press_taken: bool,
+    /// The board card that was dragged last: the pane it is from, and its
+    /// label, which lives as long as the drag. The pane opens no card that is
+    /// let go beside the columns.
+    card_drag: Option<(GroupId, gpui::AnyWeakEntity)>,
     /// Draws left that can show what was last done by hand. A field that goes
     /// away in one of them was closed, and the note gets the keyboard.
     by_hand: u8,
@@ -480,6 +504,10 @@ pub struct Workspace {
     titlebar_left_x: Rc<std::cell::Cell<Option<f32>>>,
     measured_tab_inset: Option<f32>,
     focus_handle: FocusHandle,
+    /// Whether that one has the keyboard, as in Preview and at a picture.
+    on_page: bool,
+    /// Whether it is at the text of the note in front, see [`Self::at_text`].
+    on_text: bool,
     /// Has the keyboard after [`Self::rest_keyboard`].
     resting: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -511,9 +539,13 @@ struct OpenDoc {
     preview: bool,
     /// Present when the file is a `.base` — a live view over the vault.
     base: Option<Entity<bases::BaseView>>,
+    /// The keyboard there. The view itself asks for it as it changes.
+    base_focus: Option<FocusHandle>,
     /// Present for Markdown documents — block-level Live Preview (WYSIWYG) view.
     live: Option<Entity<crate::live_editor::LiveView>>,
     sections: sections::Sections,
+    /// Its tab in the bar of open notes.
+    tab: FocusHandle,
     _sub: Subscription,
     _focus_sub: Subscription,
 }
@@ -2122,7 +2154,6 @@ impl Workspace {
             }
         });
         let vault = cx.new(Vault::new);
-        let palette_state = cx.new(|cx| CommandState::new(window, cx));
         let rename_input = cx.new(|cx| InputState::new(window, cx).placeholder("Name"));
         let cell_input = cx.new(|cx| InputState::new(window, cx).placeholder("Value"));
         let tag_input = cx.new(|cx| InputState::new(window, cx).placeholder("new-name"));
@@ -2179,9 +2210,8 @@ impl Workspace {
             window,
             cx,
             |this, _, event: &input::InputEvent, window, cx| {
-                // A click elsewhere keeps the name, as a file manager does.
                 if matches!(event, input::InputEvent::Blur) {
-                    this.commit_tree_rename(false, window, cx);
+                    this.tree_name_left(window, cx);
                 }
             },
         );
@@ -2230,8 +2260,8 @@ impl Workspace {
             next_terminal_id: 0,
             terminal_visible: false,
             zen: false,
-            palette_state,
             palette_sections: Vec::new(),
+            picker: None,
             plugin_listing: None,
             rename_input,
             tree_rename: None,
@@ -2239,6 +2269,8 @@ impl Workspace {
             table_input,
             base_cell: None,
             pressed: false,
+            press_taken: false,
+            card_drag: None,
             by_hand: 0,
             panes: Default::default(),
             cell_input,
@@ -2307,6 +2339,8 @@ impl Workspace {
             titlebar_left_x: Rc::new(std::cell::Cell::new(None)),
             measured_tab_inset: None,
             focus_handle,
+            on_page: false,
+            on_text: false,
             resting: cx.focus_handle(),
             window_theme: theme::Snapshot::capture(&settings, cx),
             settings_baseline: settings.clone(),
@@ -2336,6 +2370,8 @@ impl Workspace {
                         )
                     } else {
                         this.focus_workspace(window, cx);
+                        // GPUI does not draw again for this by itself.
+                        window.defer(cx, |window, _| window.refresh());
                         return;
                     };
                     this.rest_keyboard(window, cx);
@@ -2367,7 +2403,7 @@ impl Workspace {
         this.restoring_session = true;
         let last_vault = this.settings.last_vault.clone();
         if restore_session {
-            if let Some(root) = last_vault.filter(|root| root.exists()) {
+            if let Some(root) = last_vault {
                 this.open_vault_at(root, window, cx);
             }
             let start = cx.global::<crate::windows::WindowManager>().starting;
@@ -2411,16 +2447,20 @@ impl Workspace {
         this
     }
 
-    /// Save every document, persist tabs and geometry, and stop the agent
-    /// before the window goes away. False (with a status note) keeps the
-    /// window open when a save fails. Shared by the window manager's close
-    /// and the Linux title bar's own close button, which bypasses it.
+    /// Save every document, give the names that are typed, persist tabs and
+    /// geometry, and stop the agent before the window goes away. False (with a
+    /// status note) keeps the window open when a save fails or a name is
+    /// refused. Shared by the window manager's close and the Linux title bar's
+    /// own close button, which bypasses it.
     fn prepare_to_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.write_open_cells(window, cx) {
             return false;
         }
         match self.save_all(cx) {
             Ok(()) => {
+                if !self.give_typed_names(window, cx) {
+                    return false;
+                }
                 self.commit_settings_text(window, cx);
                 self.persist_tabs(cx);
                 let bounds = window.window_bounds().get_bounds();
@@ -2438,12 +2478,12 @@ impl Workspace {
                 self.stop_agent_process(cx);
                 true
             }
-            Err(_) => {
+            Err(unsaved) => {
                 let message = self.tr(
                     "Could not save before closing. Your changes are still open.",
                     "Kunne ikke lagre før lukking. Endringene dine er fortsatt åpne.",
                 );
-                self.note_unsaved(message, cx);
+                self.note_unsaved(&unsaved, message, cx);
                 false
             }
         }
@@ -2490,29 +2530,34 @@ impl Workspace {
                 );
                 return false;
             }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                self.note_problem(
-                    self.tr(
-                        "Folder missing. Choose Open vault to locate it.",
-                        "Finner ikke mappen. Velg Åpne hvelv for å finne den.",
-                    ),
-                    cx,
-                );
-                return false;
-            }
-            Err(_) => {
-                self.note_problem(
-                    self.tr("Cannot access this folder.", "Får ikke tilgang til mappen."),
-                    cx,
-                );
+            Err(err) => {
+                let folder = crate::dialogs::shown_path(&root, None);
+                let language = self.settings.language;
+                let message = if err.kind() == std::io::ErrorKind::NotFound {
+                    language.pick(
+                        format!("Folder missing: {folder}. Choose Open vault to locate it."),
+                        format!("Finner ikke mappen {folder}. Velg Åpne hvelv for å finne den."),
+                    )
+                } else {
+                    language.pick(
+                        format!("Cannot access {folder}."),
+                        format!("Får ikke tilgang til {folder}."),
+                    )
+                };
+                self.note_problem(message, cx);
                 return false;
             }
         };
+        if self.is_open_already(&root, cx) {
+            self.vault.update(cx, |vault, cx| vault.look_again(cx));
+            return true;
+        }
         if !self.write_open_cells(window, cx) {
             return false;
         }
-        if self.save_all(cx).is_err() {
+        if let Err(unsaved) = self.save_all(cx) {
             self.note_unsaved(
+                &unsaved,
                 self.tr(
                     "Save your changes before switching vaults.",
                     "Lagre endringene før du bytter hvelv.",
@@ -2538,11 +2583,7 @@ impl Workspace {
             }
         }
         self.commit_settings_text(window, cx);
-        // The vault that was away brings its tabs back. Any other, and one that
-        // is open already, lets them go.
-        let back = self.waiting_tabs.take().is_some_and(|tabs| tabs.vault_away)
-            && self.settings.last_vault.as_ref() == Some(&root);
-        let back = back.then(|| crate::settings::WindowSession::from_settings(0, &self.settings));
+        let back = self.take_waiting_tabs(&root);
         let previous = self.vault.read(cx).root.clone();
         self.agent_panel.update(cx, |panel, cx| {
             panel.vault_changed(previous, Some(root.clone()), window, cx)
@@ -2598,9 +2639,13 @@ impl Workspace {
         self.clear_notes();
         self.open_folder_page(root, window, cx);
         if !self.restoring_session {
-            if let Some(session) = back {
-                self.restore_tabs(&session, false, window, cx);
-                self.focus_active_pane_after_mount(window, cx);
+            match back {
+                Ok(Some(session)) => {
+                    self.restore_tabs(&session, false, window, cx);
+                    self.focus_active_pane_after_mount(window, cx);
+                }
+                Ok(None) => {}
+                Err(gone) => self.note_gone(gone, cx),
             }
             self.queue_vault_settings_offer(window, cx);
         }
@@ -2608,16 +2653,24 @@ impl Workspace {
         true
     }
 
+    /// Whether the vault at `root`, a real path, is the one that is open. One
+    /// that moved is not, also when its old path still leads there: its notes
+    /// have other paths now. One that was away at the start has tabs that come
+    /// back when it is opened again.
+    fn is_open_already(&self, root: &Path, cx: &Context<Self>) -> bool {
+        let away = self.waiting_tabs.as_ref();
+        self.vault.read(cx).root.as_deref() == Some(root)
+            && !away.is_some_and(|tabs| tabs.vault_away)
+    }
+
     fn close_vault(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.write_open_cells(window, cx) {
             return false;
         }
-        if let Err(err) = self.save_all(cx) {
+        if let Err(unsaved) = self.save_all(cx) {
             self.note_unsaved(
-                self.settings.language.pick(
-                    format!("Could not close the folder: {err}"),
-                    format!("Kunne ikke lukke mappen: {err}"),
-                ),
+                &unsaved,
+                self.tr("Could not close the folder.", "Kunne ikke lukke mappen."),
                 cx,
             );
             return false;
@@ -2754,6 +2807,7 @@ impl Workspace {
                 result.dirty,
                 result.conflict,
                 result.editor.read(cx).value().as_bytes(),
+                result.composer_disk_baseline().as_deref(),
                 &disk,
             )?;
         }
@@ -2830,8 +2884,14 @@ impl Workspace {
             let view = view.clone();
             let destination = destination.clone();
             dialog
-                .question(title, action, ButtonVariant::Primary, language, cx)
-                .description(description.clone())
+                .question(
+                    title,
+                    description.clone(),
+                    action,
+                    ButtonVariant::Primary,
+                    language,
+                    cx,
+                )
                 .when_some(added.as_deref(), |dialog, text| {
                     dialog.child(crate::dialogs::outside_text(
                         "cli-write-text",
@@ -2956,8 +3016,10 @@ impl Workspace {
         for tab in &self.docs {
             if same_canonical_path(&tab.entity.read(cx).path, destination) {
                 // The note finds the caret's place in the new text itself.
-                tab.entity
-                    .update(cx, |document, cx| document.check_external(window, cx));
+                tab.entity.update(cx, |document, cx| {
+                    document.invalidate_disk_stamp();
+                    document.check_external(window, cx);
+                });
             }
         }
     }
@@ -2974,14 +3036,52 @@ impl Workspace {
         self.by_hand = 2;
     }
 
+    /// Settings came in front, and that closes a field as a click does.
+    fn settings_in_front(&self, cx: &App) -> bool {
+        self.settings_window(cx)
+            .is_some_and(|settings| cx.active_window() == Some(settings.window))
+    }
+
+    /// Whether the keyboard has left the field of a name. Behind another window
+    /// the field still has it, and the name waits.
+    pub(crate) fn name_left(
+        &self,
+        field: &Entity<input::InputState>,
+        window: &Window,
+        cx: &App,
+    ) -> bool {
+        !field.read(cx).focus_handle(cx).is_focused(window) || self.settings_in_front(cx)
+    }
+
+    /// Gives the names that are typed in an open field, in the file list and as
+    /// titles, before the window is put away. A note with changes is not
+    /// renamed, so they are saved first. `false` when one is refused, which is
+    /// said, and the keyboard is in its field to correct it. A file that is
+    /// gone takes no name, and is not waited for.
+    pub(crate) fn give_typed_names(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let mut given = true;
+        if self.tree_rename.as_ref().is_some_and(|path| path.exists()) {
+            let left = self.name_left(&self.tree_rename_input, window, cx);
+            self.commit_tree_rename(!left, window, cx);
+            given = self.tree_rename.is_none();
+        }
+        let titles = self.docs.iter().filter_map(|doc| doc.live.clone());
+        for title in titles.collect::<Vec<_>>() {
+            let title = title.read(cx);
+            let typed = title.typed_name(cx);
+            if let Some((path, name)) = typed.filter(|(path, _)| path.exists()) {
+                let left = self.name_left(title.title_input(), window, cx);
+                given &= self.rename_note_inline(path, name, window, cx) || left;
+            }
+        }
+        given
+    }
+
     /// Whether the keyboard was in a text field that nobody closed, and that
     /// is not on show any more. A note's own text is no such field.
     fn lost_a_field(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         use gpui_kit::component::input::AnyInputState;
-        // Settings came in front, and that closes a field as a click does.
-        let in_settings = (self.settings_window(cx))
-            .is_some_and(|settings| cx.active_window() == Some(settings.window));
-        if self.by_hand > 0 || in_settings {
+        if self.by_hand > 0 || self.settings_in_front(cx) {
             return false;
         }
         match window.focused_input(cx) {
@@ -3017,7 +3117,31 @@ impl Workspace {
     }
 
     pub(crate) fn cli_focus_after_mount(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.focus_active_pane_after_mount(window, cx);
+        if !window.has_active_dialog(cx) {
+            self.focus_active_pane_after_mount(window, cx);
+        }
+    }
+
+    /// A canvas and a database on show take the keyboard themselves, for the
+    /// arrows. There is no text in them to write in.
+    fn page_focus(&self, cx: &App) -> Option<FocusHandle> {
+        let open = self.docs.get(self.active?)?;
+        if let Some(canvas) = &open.entity.read(cx).canvas_view {
+            return Some(canvas.read(cx).focus_handle(cx));
+        }
+        let shown = matches!(self.settings.view_mode, ViewMode::Live | ViewMode::Preview);
+        open.base_focus.clone().filter(|_| shown)
+    }
+
+    /// Whether what is in front has a place for the keys that are not for a
+    /// cell. A note just opened in Live has no caret, and Preview never has.
+    pub(crate) fn has_caret(&self, cx: &App) -> bool {
+        let live = self.active.and_then(|ix| self.docs.get(ix)?.live.as_ref());
+        match self.settings.view_mode {
+            _ if self.page_focus(cx).is_some() => true,
+            ViewMode::Live => !live.is_some_and(|live| live.read(cx).is_untouched(cx)),
+            mode => mode != ViewMode::Preview,
+        }
     }
 
     /// Put keyboard focus back where it belongs after a dialog or sheet
@@ -3039,12 +3163,10 @@ impl Workspace {
             }
             return;
         }
-        if let Some(doc) = self.active_doc() {
-            if let Some(canvas) = doc.read(cx).canvas_view.clone() {
-                canvas.read(cx).focus_handle(cx).focus(window, cx);
-                cx.notify();
-                return;
-            }
+        if let Some(page) = self.page_focus(cx) {
+            page.focus(window, cx);
+            cx.notify();
+            return;
         }
         // In Preview (and on image docs) no editor is mounted — its
         // focus handle is dead weight and ⌘ bindings go nowhere, so
@@ -3077,6 +3199,21 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The keyboard goes back to what opened a dialog, or to the note when
+    /// that is gone. In the text, the next Tab would write there.
+    fn give_back(
+        &mut self,
+        opener: Option<&gpui::WeakFocusHandle>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let opener = opener.and_then(|focus| focus.upgrade());
+        match opener.filter(|focus| focus.is_rendered(window)) {
+            Some(opener) => opener.focus(window, cx),
+            None => self.refocus(window, cx),
+        }
+    }
+
     fn focus_active_pane_after_mount(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(settings) = self.settings_in(window, cx) {
             // A prompt in Settings hands the keyboard back as it closes. It
@@ -3085,13 +3222,11 @@ impl Workspace {
             return;
         }
         self.focus_handle.focus(window, cx);
-        if let Some(doc) = self.active_doc() {
-            if let Some(canvas) = doc.read(cx).canvas_view.clone() {
-                canvas.read(cx).focus_handle(cx).focus(window, cx);
-                self.pending_editor_focus = None;
-                cx.notify();
-                return;
-            }
+        if let Some(page) = self.page_focus(cx) {
+            page.focus(window, cx);
+            self.pending_editor_focus = None;
+            cx.notify();
+            return;
         }
         self.pending_editor_focus = self.active_doc().and_then(|doc| {
             (self.graph.is_none()
@@ -3296,14 +3431,20 @@ impl Workspace {
             .into_iter()
             .find(|(id, _, _, _)| *id == group)?
             .3;
-        Some(crate::windows::TabWindowMove {
+        let snapshot = crate::windows::TabWindowMove {
             token,
             path,
             text: editor.value().to_string(),
             cursor: editor.cursor(),
             pinned: self.is_pinned(&doc.path),
             mode,
-        })
+        };
+        // This window is drawn again before the tab is gone from it. A row that
+        // leaves its database with what was just written is no news by then.
+        if self.in_open_cell(window, cx) {
+            self.focus_workspace(window, cx);
+        }
+        Some(snapshot)
     }
 
     pub(crate) fn accept_tab_window_move(
@@ -3357,8 +3498,9 @@ impl Workspace {
             let typed = typed_sign(&event.keystroke, cfg!(target_os = "windows"));
             #[cfg(target_os = "macos")]
             let typed = typed.filter(|_| !dead_key());
-            let _ = workspace.update(cx, |ws, _| {
+            let _ = workspace.update(cx, |ws, cx| {
                 ws.typed = typed;
+                ws.hold_previews(cx);
                 // After Escape the keyboard is put where it goes, and no
                 // other key closes a field.
                 if matches!(&*event.keystroke.key, "enter" | "tab") {
@@ -3666,6 +3808,27 @@ impl Workspace {
                 format!("Kunne ikke åpne '{}': {error}", path.display()),
             )
         })?;
+        // What is opened is the choice a list was up for. Any other dialog
+        // keeps the keyboard, and what is typed in it.
+        if !self.is_open_already(&path, cx) {
+            if let Some(picker) = self.picker.take() {
+                window.close_dialog_by_id(picker, cx);
+            }
+        }
+        let dialog = window.has_active_dialog(cx).then(|| window.focused(cx));
+        let opened = self.open_from_outside(path, window, cx);
+        if let Some(focus) = dialog.flatten() {
+            focus.focus(window, cx);
+        }
+        opened
+    }
+
+    fn open_from_outside(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), crate::cli::CliError> {
         if path.is_dir() {
             if !self.open_vault_at(path.clone(), window, cx) {
                 return Err(crate::cli::CliError::new(
@@ -3839,6 +4002,7 @@ impl Workspace {
         self.recent.truncate(12);
         self.record_nav(&path);
         self.attach_document(initial, preview, window, cx);
+        self.offer_draft(path, cx);
     }
 
     fn attach_document(
@@ -3909,7 +4073,11 @@ impl Workspace {
                         }
                     }
                     this.follow_table_cell(window, cx);
-                    if !changed_doc.read(cx).conflict {
+                    let changed = changed_doc.read(cx);
+                    let needs_a_file =
+                        changed.is_untitled() && changed.editor.read(cx).text().len() > 0;
+                    // One that is held can be saved again, and is not saved yet.
+                    if !changed.conflict && !changed.held && !needs_a_file {
                         this.saving_resumed(changed_doc.entity_id());
                     }
                     this.settle_note();
@@ -4092,8 +4260,10 @@ impl Workspace {
             sections,
             entity: doc.clone(),
             preview,
+            base_focus: base.as_ref().map(|base| base.read(cx).focus_handle(cx)),
             base,
             live,
+            tab: cx.focus_handle().tab_index(0).tab_stop(true),
             _sub: sub,
             _focus_sub: focus_sub,
         };
@@ -4122,8 +4292,8 @@ impl Workspace {
         self.focus_handle.focus(window, cx);
         cx.notify();
 
-        if let Some(canvas) = doc.read(cx).canvas_view.clone() {
-            canvas.read(cx).focus_handle(cx).focus(window, cx);
+        if let Some(page) = self.page_focus(cx) {
+            page.focus(window, cx);
             self.pending_editor_focus = None;
         } else {
             self.pending_editor_focus = Some((doc, None));
@@ -4368,7 +4538,9 @@ impl Workspace {
     }
 
     fn close_all_docs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.docs.clear();
+        for doc in std::mem::take(&mut self.docs) {
+            self.saving_resumed(doc.entity.entity_id());
+        }
         self.doc_tokens.clear();
         self.layout = EditorLayout::empty();
         self.tab_viewports.clear();
@@ -4484,6 +4656,8 @@ impl Workspace {
                 if let Some(token) = token {
                     self.docs.push(doc);
                     self.doc_tokens.push(token);
+                } else {
+                    self.saving_resumed(doc.entity.entity_id());
                 }
             }
             self.layout = layout;
@@ -4710,7 +4884,7 @@ impl Workspace {
             };
             let description: SharedString = if let Some(cell) = self.unsaved_cell(&target, cx) {
                 // The card behind the question can be about something else.
-                self.note_paused(target.entity_id(), cell.clone(), cx);
+                self.note_paused([target.entity_id()], cell.clone(), cx);
                 let keep = self.tr(
                     "Cancel to keep your edits.",
                     "Avbryt for å beholde endringene dine.",
@@ -4733,12 +4907,12 @@ impl Workspace {
                 dialog
                     .question(
                         heading.clone(),
+                        description.clone(),
                         discard,
                         crate::theme::destructive_action(cx),
                         language,
                         cx,
                     )
-                    .description(description.clone())
                     .on_ok(move |_, window, cx| {
                         let target_id = target.entity_id();
                         view.update(cx, |this, cx| {
@@ -4747,8 +4921,6 @@ impl Workspace {
                                 .iter()
                                 .position(|doc| doc.entity.entity_id() == target_id)
                             {
-                                // What the card said has been answered.
-                                this.saving_resumed(target_id);
                                 this.close_tab_now(ix, window, cx);
                             }
                         });
@@ -4820,7 +4992,8 @@ impl Workspace {
             .map(|pdf| pdf.read(cx).focus_handle(cx));
         let path = self.docs[ix].entity.read(cx).path.clone();
         let token = self.doc_tokens.get(ix).copied();
-        self.docs.remove(ix);
+        let closed = self.docs.remove(ix);
+        self.saving_resumed(closed.entity.entity_id());
         self.doc_tokens.remove(ix);
         if let Some(token) = token {
             self.layout.close(token);
@@ -4882,13 +5055,15 @@ impl Workspace {
         doc.update(cx, |doc, cx| doc.insert_at_caret(text, window, cx));
     }
 
-    pub(crate) fn save_all(&mut self, cx: &mut Context<Self>) -> std::io::Result<()> {
+    /// Saves the open notes, or gives back those that could not be saved.
+    pub(crate) fn save_all(&mut self, cx: &mut Context<Self>) -> Result<(), Vec<Entity<Document>>> {
         // One that can't be saved does not keep the others from it.
-        let mut saved = Ok(());
-        for doc in &self.docs {
-            saved = saved.and(doc.entity.update(cx, |doc, cx| doc.flush_and_save(cx)));
+        let mut unsaved: Vec<_> = self.open_docs().cloned().collect();
+        unsaved.retain(|doc| doc.update(cx, |doc, cx| doc.flush_and_save(cx)).is_err());
+        match unsaved[..] {
+            [] => Ok(()),
+            _ => Err(unsaved),
         }
-        saved
     }
 
     fn composer_change_conflicts(&self, changes: &[(PathBuf, Vec<u8>, Vec<u8>)], cx: &App) -> bool {
@@ -5458,7 +5633,7 @@ impl Workspace {
                 );
             }
             dialog
-                .named_dialog(
+                .named_form(
                     language.text("Recent vaults", "Nylig brukte hvelv"),
                     DialogSize::Small,
                     language,
@@ -5709,6 +5884,7 @@ impl Workspace {
             let body = body.clone();
             move |_, window, cx| {
                 let Some(date) = body.read(cx).resolve(cx) else {
+                    body.update(cx, |body, cx| body.refuse(cx));
                     return false;
                 };
                 let view = view.clone();
@@ -6142,6 +6318,7 @@ impl Workspace {
             let body = body.clone();
             move |_, window, cx| {
                 let Some(choice) = body.read(cx).typed(cx) else {
+                    body.update(cx, |body, cx| body.refuse(cx));
                     return false;
                 };
                 pick(choice, window, cx);
@@ -6285,7 +6462,7 @@ impl Workspace {
                         "Saving paused. Check the file or save a copy.",
                         "Lagring satt på pause. Kontroller filen eller lagre en kopi.",
                     );
-                    self.note_paused(doc.entity_id(), message, cx);
+                    self.note_paused([doc.entity_id()], message, cx);
                 } else {
                     let message =
                         format!("{}: {err}", self.tr("Could not save", "Kunne ikke lagre"));
@@ -6535,8 +6712,12 @@ impl Workspace {
     }
 
     /// Where the keyboard rests. Nothing here takes text.
-    fn render_resting(&self, cx: &mut Context<Self>) -> Div {
+    fn render_resting(&self, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let resting = div()
+            .id("resting")
+            .when(self.resting.is_focused(window), |resting| {
+                resting.role(Role::Group).aria_label(self.page_name(cx))
+            })
             .absolute()
             .size_0()
             .key_context("RistaResting")
@@ -6544,18 +6725,71 @@ impl Workspace {
         away_from_caret(resting, &cx.weak_entity())
     }
 
-    /// Hears the mouse button anywhere in the window, before what it is on.
+    /// Tells a screen reader which page has the keyboard when the window itself
+    /// has it, and Tab goes on from there.
+    fn name_page(&self, page: Stateful<Div>, cx: &App) -> Stateful<Div> {
+        page.role(Role::Group)
+            .when(!self.on_text, |page| page.aria_label(self.page_name(cx)))
+            .track_focus(&self.focus_handle)
+    }
+
+    /// Whether the rendered text of the note in front has the keyboard, and not
+    /// a link or a field in it. It is told as the place of the keyboard then,
+    /// with the name that is on the group around it otherwise: from a group, a
+    /// screen reader has no way into the text.
+    fn at_text(&self, window: &Window, cx: &App) -> bool {
+        let Some(doc) = self.active_doc().filter(|_| self.folder.is_none()) else {
+            return false;
+        };
+        let doc = doc.read(cx);
+        let preview = self.settings.view_mode == ViewMode::Preview
+            && !(doc.is_canvas || doc.is_read_only())
+            && self.page_focus(cx).is_none();
+        self.on_page && preview
+            || doc.preview_focus.is_focused(window)
+            || doc.preview.read(cx).has_focus(window, cx)
+    }
+
+    fn page_name(&self, cx: &App) -> String {
+        if let Some(page) = &self.folder {
+            return page.metadata.title.clone();
+        }
+        let pane = self.tr("Editor pane", "Redigeringsfelt");
+        match self.active_doc() {
+            Some(doc) => format!("{pane} · {}", doc.read(cx).file_name()),
+            None if self.vault.read(cx).is_open() => pane.to_string(),
+            None => self.tr("Start page", "Startside").to_string(),
+        }
+    }
+
+    /// The reader may scroll next. See [`Document::hold_preview`].
+    fn hold_previews(&self, cx: &mut Context<Self>) {
+        for tab in &self.docs {
+            tab.entity.update(cx, |doc, cx| doc.hold_preview(cx));
+        }
+    }
+
+    /// Hears the mouse button and the wheel anywhere in the window, before
+    /// what they are on.
     fn hear_the_button(cx: &mut Context<Self>) -> impl IntoElement {
         let workspace = cx.weak_entity();
         canvas(
             |_, _, _| {},
             move |_, _, window, _| {
+                let wheel = workspace.clone();
+                window.on_mouse_event(move |_: &ScrollEvent, phase, _, cx| {
+                    if phase.capture() {
+                        let _ = wheel.update(cx, |ws, cx| ws.hold_previews(cx));
+                    }
+                });
                 let down = workspace.clone();
                 window.on_mouse_event(move |event: &MouseDownEvent, phase, _, cx| {
                     if phase.capture() && event.button == MouseButton::Left {
-                        let _ = down.update(cx, |ws, _| {
+                        let _ = down.update(cx, |ws, cx| {
                             ws.pressed = true;
+                            ws.press_taken = false;
                             ws.done_by_hand();
+                            ws.hold_previews(cx);
                         });
                     }
                 });
@@ -6589,6 +6823,17 @@ impl Workspace {
         });
         if !pressed.unwrap_or_default() {
             return;
+        }
+        // A field hears nothing of a press that brings the window to the front.
+        // Its name comes before the click, which can write in the note. A note
+        // with changes is not renamed.
+        let notes = this.update(cx, |ws, cx| {
+            ws.tree_name_left(window, cx);
+            let notes = ws.docs.iter().filter_map(|doc| doc.live.clone());
+            notes.collect::<Vec<_>>()
+        });
+        for note in notes.into_iter().flatten() {
+            note.update(cx, |live, cx| live.title_left(window, cx));
         }
         let this = this.clone();
         window.defer(cx, move |window, cx| {
@@ -6881,12 +7126,12 @@ impl Workspace {
                         dialog
                             .question(
                                 title.clone(),
+                                description,
                                 language.text("Merge", "Slå sammen"),
                                 ButtonVariant::Primary,
                                 language,
                                 cx,
                             )
-                            .description(description)
                             .on_ok(move |_, window, cx| {
                                 // Animated dismissal would later restore focus to
                                 // the source editor that this merge closes.
@@ -8639,14 +8884,55 @@ impl Workspace {
         }
     }
 
+    /// How the pane the note is open in shows it.
+    fn pane_mode(&self, doc: &Entity<Document>) -> Option<PaneMode> {
+        let tab = self.docs.iter().position(|tab| tab.entity == *doc)?;
+        let group = self.layout.group_for(*self.doc_tokens.get(tab)?)?;
+        let mut specs = self.layout.group_specs().into_iter();
+        let pane = specs.find(|(id, _, _, _)| *id == group);
+        pane.map(|(_, _, _, mode)| mode)
+    }
+
     /// Whether the pane the note is open in shows its source, and the caret.
     pub(crate) fn shows_source(&self, doc: &Entity<Document>) -> bool {
-        let tab = self.docs.iter().position(|tab| tab.entity == *doc);
-        let group = tab.and_then(|ix| self.layout.group_for(*self.doc_tokens.get(ix)?));
-        let mut specs = self.layout.group_specs().into_iter();
-        specs.any(|(id, _, _, mode)| {
-            Some(id) == group && matches!(mode, PaneMode::Source | PaneMode::Split)
-        })
+        matches!(
+            self.pane_mode(doc),
+            Some(PaneMode::Source | PaneMode::Split)
+        )
+    }
+
+    /// Scrolls the note a database stands in, so that what the arrows went to
+    /// in it is on the page, with what is `above` it.
+    pub(crate) fn scroll_note_to(
+        &self,
+        database: EntityId,
+        at: Bounds<Pixels>,
+        above: Pixels,
+        window: &mut Window,
+        cx: &App,
+    ) {
+        let Some(open) = self.docs.iter().find(|open| open.shows(database, cx)) else {
+            return;
+        };
+        let doc = open.entity.read(cx);
+        if !crate::folder::home::is_note(&doc.path) {
+            return;
+        }
+        let by = |page: Bounds<Pixels>| {
+            let (start, end) = (page.top() - at.top(), page.bottom() - at.bottom());
+            bases::places::nearest(start, end, above)
+        };
+        let live = (open.live.as_ref())
+            .filter(|_| self.pane_mode(&open.entity) == Some(PaneMode::Live))
+            .map(|live| live.read(cx).scroll_handle());
+        match live {
+            Some(page) => page.set_offset(page.offset() + point(px(0.), by(page.bounds()))),
+            None => {
+                let page = doc.preview.read(cx).list_state();
+                page.scroll_by(-by(page.viewport_bounds()));
+            }
+        }
+        window.refresh();
     }
 
     fn set_pane_view_mode(
@@ -8729,15 +9015,15 @@ impl Workspace {
                         "Install the command-line tool?",
                         "Installere kommandolinjeverktøyet?",
                     ),
+                    language.text(
+                        "This adds /usr/local/bin/rista for the current packaged app. Existing commands are never replaced.",
+                        "Dette legger til /usr/local/bin/rista for den pakkede appen. Eksisterende kommandoer erstattes aldri.",
+                    ),
                     language.text("Install", "Installer"),
                     ButtonVariant::Primary,
                     language,
                     cx,
                 )
-                .description(language.text(
-                    "This adds /usr/local/bin/rista for the current packaged app. Existing commands are never replaced.",
-                    "Dette legger til /usr/local/bin/rista for den pakkede appen. Eksisterende kommandoer erstattes aldri.",
-                ))
                 .on_ok(move |_, _window, cx| {
                     let result = crate::cli_install::install_current();
                     view.update(cx, |workspace, cx| match result {
@@ -8898,13 +9184,7 @@ impl Workspace {
                     .keywords([format!("#{text}"), text.clone()])
                     .child(move |_, cx| {
                         let theme = cx.theme();
-                        h_flex()
-                            .id("heading-result")
-                            .role(Role::Label)
-                            .aria_value(format!("{display} · {line_label}"))
-                            .w_full()
-                            .items_center()
-                            .gap_2()
+                        let line = h_flex()
                             .child(
                                 Icon::new(assets::IconName::Hash)
                                     .size_3p5()
@@ -8924,7 +9204,13 @@ impl Workspace {
                                     .text_caption()
                                     .text_color(theme.muted_foreground)
                                     .child(line_label.clone()),
-                            )
+                            );
+                        discovery::one_line(
+                            "heading-result",
+                            &display,
+                            Some(line_label.clone()),
+                            line,
+                        )
                     })
             })
             .collect();
@@ -8945,18 +9231,12 @@ impl Workspace {
                     .keywords(cmd_keywords)
                     .child(move |_, cx| {
                         let mut row = h_flex()
-                            .id("command-result")
-                            .role(Role::Label)
-                            .aria_value(hotkeys::hint(cx, shortcut_id, &label))
-                            .w_full()
-                            .items_center()
-                            .gap_2()
                             .child(Icon::new(icon).size_4().flex_shrink_0())
                             .child(div().flex_1().min_w_0().truncate().child(label.clone()));
                         if let Some(shortcut) = hotkeys::shortcut(cx, shortcut_id) {
                             let keys = shortcut
                                 .split_whitespace()
-                                .filter_map(|stroke| Keystroke::parse(stroke).ok())
+                                .filter_map(|stroke| hotkeys::parse_keystroke(stroke).ok())
                                 .map(Kbd::new);
                             row = row.child(h_flex().items_center().gap_1().children(keys));
                         } else if hotkeys::command(shortcut_id)
@@ -8969,7 +9249,8 @@ impl Workspace {
                                     .child(language.text("Unbound", "Ikke tilordnet")),
                             );
                         }
-                        row
+                        let keys = hotkeys::shortcut_label(cx, shortcut_id);
+                        discovery::one_line("command-result", &label, keys, row)
                     })
             })
             .collect();
@@ -8990,9 +9271,16 @@ impl Workspace {
                 let tool_keywords =
                     command_palette_keywords(&name, &name, &[tool.program.as_str()]);
                 CommandItem::new()
-                    .icon(assets::IconName::Terminal)
-                    .label(name)
+                    .label(name.clone())
                     .keywords(tool_keywords)
+                    .child(move |_, cx| {
+                        let icon = Icon::new(assets::IconName::Terminal)
+                            .text_color(cx.theme().muted_foreground);
+                        let line = h_flex()
+                            .child(icon.size_4().flex_shrink_0())
+                            .child(div().flex_1().min_w_0().truncate().child(name.clone()));
+                        discovery::one_line("tool-result", &name, None, line)
+                    })
             })
             .collect();
         if developer_tools {
@@ -9032,10 +9320,12 @@ impl Workspace {
             "Notater, #overskrifter, kommandoer og innstillinger…",
         );
 
-        let state = self.palette_state.clone();
+        // A list that was scrolled before would open there again.
+        let state = cx.new(|cx| CommandState::new(window, cx));
+        let focus = state.clone();
         let view = cx.entity();
 
-        window.open_dialog(cx, move |dialog, _window, _cx| {
+        let picker = window.open_dialog(cx, move |dialog, window, _cx| {
             let mut palette = Command::new(&state).placeholder(placeholder).group(
                 CommandGroup::new()
                     .label(commands_label)
@@ -9081,51 +9371,40 @@ impl Workspace {
                         .items(setting_items.clone()),
                 )
                 .empty(move |_, _, cx| {
-                    div()
-                        .w_full()
-                        .px_3()
-                        .py_4()
-                        .text_label()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(language.text(
-                            "No matches. Try another keyword or search the vault.",
-                            "Ingen treff. Prøv et annet søkeord eller søk i hvelvet.",
-                        ))
+                    let words = language.text(
+                        "No matches. Try another keyword or search the vault.",
+                        "Ingen treff. Prøv et annet søkeord eller søk i hvelvet.",
+                    );
+                    discovery::no_match(words, cx)
+                });
+            let palette = discovery::fit(palette, px(460.), window)
+                .on_confirm({
+                    let view = view.clone();
+                    move |index, window, cx| {
+                        window.close_dialog(cx);
+                        view.update(cx, |this, cx| {
+                            this.refocus(window, cx);
+                            this.on_palette_pick(index, window, cx);
+                        });
+                    }
                 })
-                .max_h(px(460.));
-            discovery::picker_dialog(dialog)
-                .overlay_closable(true)
-                .child(
-                    discovery::Picker::Commands.render(
-                        &view,
-                        &state,
-                        palette
-                            .on_confirm({
-                                let view = view.clone();
-                                move |index, window, cx| {
-                                    window.close_dialog(cx);
-                                    view.update(cx, |this, cx| {
-                                        this.refocus(window, cx);
-                                        this.on_palette_pick(index, window, cx);
-                                    });
-                                }
-                            })
-                            .on_cancel({
-                                let view = view.clone();
-                                move |window, cx| {
-                                    view.update(cx, |this, cx| {
-                                        this.palette_sections.clear();
-                                        this.refocus(window, cx);
-                                    });
-                                }
-                            }),
-                    ),
-                )
+                .on_cancel({
+                    let view = view.clone();
+                    move |window, cx| {
+                        view.update(cx, |this, cx| {
+                            this.palette_sections.clear();
+                            this.refocus(window, cx);
+                        });
+                    }
+                });
+            let picker = discovery::Picker::Commands.render(&view, &state, palette);
+            let name = language.text("Command palette", "Kommandopalett");
+            discovery::picker_dialog(dialog, name, picker).overlay_closable(true)
         });
+        self.picker = Some(picker);
 
-        let state = self.palette_state.clone();
         window.defer(cx, move |window, cx| {
-            state.update(cx, |state, cx| {
+            focus.update(cx, |state, cx| {
                 state.set_query(query, window, cx);
                 state.focus(window, cx);
             });
@@ -9754,6 +10033,7 @@ impl Workspace {
             ),
         };
         self.note_offer(
+            None,
             message,
             label,
             |this, window, cx| this.open_care(Some(vault_care::Part::Compatibility), window, cx),
@@ -10401,6 +10681,26 @@ impl Workspace {
     // File ops (tree context menu)
     // ------------------------------------------------------------------
 
+    /// Opens `prompt`, and gives the keyboard back once `commit` has taken the
+    /// answer.
+    fn ask(
+        prompt: Prompt,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        commit: impl Fn(&mut Self, &mut Window, &mut Context<Self>) -> Result<(), SharedString>
+            + 'static,
+    ) {
+        let view = cx.entity();
+        let opener = window.focused(cx).map(|focus| focus.downgrade());
+        prompt.open(window, cx, move |window, cx| {
+            view.update(cx, |this, cx| {
+                commit(this, window, cx)?;
+                this.give_back(opener.as_ref(), window, cx);
+                Ok(())
+            })
+        });
+    }
+
     fn show_rename_dialog(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let input = self.rename_input.clone();
         // Notes show their title; `renamed` puts `.md` back.
@@ -10412,11 +10712,10 @@ impl Workspace {
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_default();
         input.update(cx, |input, cx| input.set_value(name, window, cx));
-        let view = cx.entity();
 
         let language = self.settings.language;
         let folder = path.is_dir();
-        Prompt {
+        let prompt = Prompt {
             title: language
                 .text("Rename or move", "Gi nytt navn eller flytt")
                 .into(),
@@ -10434,14 +10733,10 @@ impl Workspace {
             }),
             action: language.text("Rename", "Gi nytt navn"),
             language,
-        }
-        .open(window, cx, move |window, cx| {
-            view.update(cx, |this, cx| {
-                let typed = this.rename_input.read(cx).value().to_string();
-                this.commit_rename(path.clone(), &typed, window, cx)?;
-                this.refocus(window, cx);
-                Ok(())
-            })
+        };
+        Self::ask(prompt, window, cx, move |this, window, cx| {
+            let typed = this.rename_input.read(cx).value().to_string();
+            this.commit_rename(path.clone(), &typed, window, cx)
         });
     }
 
@@ -10466,21 +10761,22 @@ impl Workspace {
         } else {
             path.parent().map(Path::to_path_buf)
         };
-        if let Some(base) = base {
-            self.move_with_links(path, base.join(name), window, cx);
+        match base {
+            Some(base) => self.move_with_links(path, base.join(name), window, cx),
+            None => Ok(()),
         }
-        Ok(())
     }
 
     /// Inline rename from Live Preview's editable title — preserves the file's
     /// directory and `.md` extension while retargeting inbound wikilinks.
+    /// False when the name cannot be used.
     pub(crate) fn rename_note_inline(
         &mut self,
         path: PathBuf,
         new_stem: String,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let trimmed = new_stem.trim();
         let bad_name = trimmed.is_empty()
             || trimmed.contains('/')
@@ -10490,11 +10786,12 @@ impl Workspace {
                 .chars()
                 .any(|c| matches!(c, ':' | '<' | '>' | '"' | '|' | '?' | '*'));
         if bad_name {
-            self.note_problem(self.tr("Invalid note title", "Ugyldig notattittel"), cx);
-            return;
+            let problem = self.tr("Invalid note title", "Ugyldig notattittel");
+            self.note_refused_name(path, problem, cx);
+            return false;
         }
         let Some(dir) = path.parent().map(|p| p.to_path_buf()) else {
-            return;
+            return true;
         };
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("md");
         let file_name = if trimmed
@@ -10506,9 +10803,13 @@ impl Workspace {
             format!("{trimmed}.{ext}")
         };
         let new_path = dir.join(file_name);
-        if new_path != path {
-            self.move_with_links(path, new_path, window, cx);
+        if new_path == path {
+            return true;
         }
+        let moved = self.move_with_links(path.clone(), new_path, window, cx);
+        moved
+            .map_err(|problem| self.note_refused_name(path, problem, cx))
+            .is_ok()
     }
 
     /// Open the Agent panel and prefill its composer with the user's selected
@@ -10580,7 +10881,8 @@ impl Workspace {
         let Some(date) = is_iso_date(&current) else {
             return;
         };
-        let date_state = cx.new(|cx| DatePickerState::new(window, cx));
+        let date_state = properties::date_state(window, cx);
+        let field = date_state.focus_handle(cx);
         date_state.update(cx, |s, cx| s.set_date(date, window, cx));
         let before = self.note_property(&path, &prop, cx);
         self.date_sub = Some(subscribe_here(&date_state, window, cx, {
@@ -10591,7 +10893,7 @@ impl Workspace {
                         this.set_note_property(
                             path.clone(),
                             &prop,
-                            dt.date().format("%Y-%m-%d").to_string().as_str().into(),
+                            dt.date().to_string().as_str().into(),
                             window,
                             cx,
                         );
@@ -10611,10 +10913,17 @@ impl Workspace {
         let title = format!("{} {prop}", self.tr("Edit", "Rediger"));
         let language = self.language();
         window.open_dialog(cx, move |dialog, _window, cx| {
+            let picker = DatePicker::new(&date_state).accessibility_label(prop.clone());
             dialog
                 .named_dialog(title.clone(), DialogSize::Small, language, cx)
-                .child(div().w_full().child(DatePicker::new(&date_state)))
+                .child(
+                    div()
+                        .debug_selector(|| "date-field".into())
+                        .w_full()
+                        .child(picker),
+                )
         });
+        window.defer(cx, move |window, cx| field.focus(window, cx));
     }
 
     /// Edit one frontmatter property of `path` — opened from a base
@@ -10653,11 +10962,10 @@ impl Workspace {
         let input = self.cell_input.clone();
         input.update(cx, |input, cx| input.set_value(shown, window, cx));
         let opened = input.read(cx).value().trim().to_string();
-        let view = cx.entity();
         let title = format!("{} {prop}", self.tr("Edit", "Rediger"));
 
         let language = self.language();
-        Prompt {
+        let prompt = Prompt {
             title: title.into(),
             fields: vec![(language.text("Value", "Verdi"), input)],
             hint: Some(language.text(
@@ -10666,20 +10974,16 @@ impl Workspace {
             )),
             action: language.text("Save", "Lagre"),
             language,
-        }
-        .open(window, cx, move |window, cx| {
-            view.update(cx, |this, cx| {
-                this.commit_cell_edit(
-                    path.clone(),
-                    prop.clone(),
-                    &opened,
-                    before.as_ref(),
-                    window,
-                    cx,
-                )?;
-                this.refocus(window, cx);
-                Ok(())
-            })
+        };
+        Self::ask(prompt, window, cx, move |this, window, cx| {
+            this.commit_cell_edit(
+                path.clone(),
+                prop.clone(),
+                &opened,
+                before.as_ref(),
+                window,
+                cx,
+            )
         });
     }
 
@@ -10732,10 +11036,9 @@ impl Workspace {
     pub fn show_rename_tag(&mut self, tag: String, window: &mut Window, cx: &mut Context<Self>) {
         let input = self.tag_input.clone();
         input.update(cx, |input, cx| input.set_value(tag.clone(), window, cx));
-        let view = cx.entity();
         let rename = self.tr("Rename tag", "Gi emneknagg nytt navn");
         let language = self.language();
-        Prompt {
+        let prompt = Prompt {
             title: format!("{rename} #{tag}").into(),
             fields: vec![(language.text("New name", "Nytt navn"), input)],
             hint: Some(language.text(
@@ -10744,13 +11047,9 @@ impl Workspace {
             )),
             action: language.text("Rename", "Gi nytt navn"),
             language,
-        }
-        .open(window, cx, move |window, cx| {
-            view.update(cx, |this, cx| {
-                this.commit_tag_rename(&tag, window, cx)?;
-                this.refocus(window, cx);
-                Ok(())
-            })
+        };
+        Self::ask(prompt, window, cx, move |this, window, cx| {
+            this.commit_tag_rename(&tag, window, cx)
         });
     }
 
@@ -10861,7 +11160,9 @@ impl Workspace {
     /// The Properties strip's "+ Add property" footer — name + value
     /// on the active document. Same YAML-typed commit as cell edits.
     pub fn show_add_property_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(doc) = self.active_doc() else { return };
+        let Some(doc) = self.active_doc().cloned() else {
+            return;
+        };
         if let Some(problem) = self.no_properties(&doc.read(cx).path, cx) {
             self.note_problem(problem, cx);
             return;
@@ -10870,10 +11171,9 @@ impl Workspace {
         let value_input = self.cell_input.clone();
         name_input.update(cx, |i, cx| i.set_value("", window, cx));
         value_input.update(cx, |i, cx| i.set_value("", window, cx));
-        let view = cx.entity();
 
         let language = self.settings.language;
-        Prompt {
+        let prompt = Prompt {
             title: language.text("Add property", "Legg til egenskap").into(),
             fields: vec![
                 (language.text("Name", "Navn"), name_input),
@@ -10882,18 +11182,17 @@ impl Workspace {
             hint: None,
             action: language.text("Add", "Legg til"),
             language,
-        }
-        .open(window, cx, move |window, cx| {
-            view.update(cx, |this, cx| {
-                this.commit_add_property(window, cx)?;
-                this.refocus(window, cx);
-                Ok(())
-            })
+        };
+        Self::ask(prompt, window, cx, move |this, window, cx| {
+            this.commit_add_property(&doc, window, cx)
         });
     }
 
+    /// Another note can have been opened from outside since the dialog came up
+    /// for `doc`.
     fn commit_add_property(
         &mut self,
+        doc: &Entity<Document>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), SharedString> {
@@ -10918,10 +11217,18 @@ impl Workspace {
         } else {
             crate::bases::typed(crate::bases::CellKind::Open, text)
         };
-        if let Some(path) = self.active_doc().map(|d| d.read(cx).path.clone()) {
-            let value = crate::bases::as_typed(value, text, None);
-            self.set_note_property(path, &name, value, window, cx);
+        let value = crate::bases::as_typed(value, text, None);
+        let path = doc.read(cx).path.clone();
+        // Notes without a file share a path, which means the one in front.
+        if path.as_os_str().is_empty() {
+            let ix = self.docs.iter().position(|open| open.entity == *doc);
+            let token = ix.and_then(|ix| self.doc_tokens.get(ix).copied());
+            let pane = token.and_then(|token| Some((self.layout.group_for(token)?, token)));
+            if let Some((group, token)) = pane {
+                self.activate_pane(group, token, window, cx);
+            }
         }
+        self.set_note_property(path, &name, value, window, cx);
         Ok(())
     }
 
@@ -10948,7 +11255,13 @@ impl Workspace {
             ("Time", "Tid", "time", assets::IconName::Clock),
         ];
         // The tick goes on the right, so every type keeps its own mark.
-        let menu = menu.check_side(gpui_kit::component::Side::Right);
+        let name = format!(
+            "{} {key}",
+            language.text("Change type for", "Endre type for")
+        );
+        let menu = menu
+            .accessibility_label(name)
+            .check_side(gpui_kit::component::Side::Right);
         types.into_iter().fold(menu, |menu, (en, nb, kind, icon)| {
             let (workspace, key) = (workspace.clone(), key.to_string());
             menu.item(
@@ -10988,15 +11301,15 @@ impl Workspace {
                         Language::English => format!("Move “{title}” to trash?"),
                         Language::Norwegian => format!("Flytte «{title}» til papirkurven?"),
                     },
+                    language.text(
+                        "You can get it back with “Restore deleted files” in the command palette.",
+                        "Du kan hente det tilbake med «Gjenopprett slettede filer» i kommandopaletten.",
+                    ),
                     language.text("Move to trash", "Flytt til papirkurven"),
                     crate::theme::destructive_action(cx),
                     language,
                     cx,
                 )
-                .description(language.text(
-                    "You can get it back with “Restore deleted files” in the command palette.",
-                    "Du kan hente det tilbake med «Gjenopprett slettede filer» i kommandopaletten.",
-                ))
                 .on_ok({
                     let view = view.clone();
                     let path = path.clone();
@@ -11040,7 +11353,9 @@ impl Workspace {
             );
             return;
         }
-        self.move_with_links(src, dest, window, cx);
+        if let Err(problem) = self.move_with_links(src, dest, window, cx) {
+            self.note_problem(problem, cx);
+        }
         cx.notify();
     }
 
@@ -11087,12 +11402,13 @@ impl Workspace {
             return;
         }
         let path = doc.read(cx).path.clone();
+        self.offer_answered(Some(&path));
         let root = doc.read(cx).vault_root.clone();
         let language = self.settings.language;
         let view = cx.new(|_| history_view::HistoryView::new(doc, root, path, language));
         window.open_dialog(cx, move |dialog, _window, cx| {
             dialog
-                .named_dialog(
+                .named_form(
                     language.text("Page history", "Sidehistorikk"),
                     DialogSize::Large,
                     language,
@@ -11136,18 +11452,9 @@ impl Workspace {
                     doc.callout_folds.open_properties();
                     // The strip sits above every block a source line can
                     // reveal, so Preview and Split go to the very top.
-                    doc.preview
-                        .read(cx)
-                        .list_state()
-                        .scroll_to(gpui_kit::ListOffset {
-                            item_ix: 0,
-                            offset_in_item: px(0.),
-                        });
+                    doc.preview_to_top(cx);
                     cx.notify();
                 });
-                if let Some(ix) = self.active {
-                    self.docs[ix].sections.preview_at_top();
-                }
                 if self.settings.view_mode == ViewMode::Live {
                     if let Some(live) = self.active.and_then(|ix| self.docs[ix].live.clone()) {
                         live.read(cx)
@@ -11387,7 +11694,7 @@ impl Workspace {
                 );
             }
             dialog
-                .named_dialog(
+                .named_form(
                     language.text("Insert template", "Sett inn mal"),
                     DialogSize::Small,
                     language,
@@ -11670,7 +11977,7 @@ impl Workspace {
                         placeholder.as_str()
                     };
                     dialog
-                        .named_dialog(title.to_string(), DialogSize::Small, language, cx)
+                        .named_form(title.to_string(), DialogSize::Small, language, cx)
                         .child(list.max_h(px(360.)).overflow_y_scrollbar())
                 });
             }
@@ -11683,8 +11990,9 @@ impl Workspace {
         let Some(root) = self.vault.read(cx).root.clone() else {
             return;
         };
-        let Some(unsaved) = self.unsaved_for_move(&root, cx) else {
-            return;
+        let unsaved = match self.unsaved_for_move(&root, cx) {
+            Ok(unsaved) => unsaved,
+            Err(problem) => return self.note_problem(problem, cx),
         };
         if unsaved.iter().any(|doc| doc.path.starts_with(&path))
             || crate::history::move_to_trash(&root, &path).is_err()
@@ -12391,7 +12699,7 @@ impl Workspace {
                 .overflow_hidden()
                 .child(div().absolute().inset_0().child(self.render_tab_strip(
                     self.layout.focused(),
-                    true,
+                    Some(window),
                     cx,
                 )))
                 .into_any_element()
@@ -12692,7 +13000,7 @@ impl Workspace {
                         Self::inspector_link(("backlink-side", ix), &rel, snippet, cx)
                             .on_click(cx.listener(
                                 move |this, ev: &gpui::ClickEvent, window, cx| {
-                                    if ev.modifiers().secondary() {
+                                    if ev.modifiers().secondary(cx) {
                                         this.open_document_new_tab(open.clone(), window, cx);
                                     } else {
                                         this.open_document_pub(open.clone(), window, cx);
@@ -12745,7 +13053,7 @@ impl Workspace {
                             Self::inspector_link(("unlinked-side", ix), &rel, snippet, cx)
                                 .on_click(cx.listener(
                                     move |this, ev: &gpui::ClickEvent, window, cx| {
-                                        if ev.modifiers().secondary() {
+                                        if ev.modifiers().secondary(cx) {
                                             this.open_document_new_tab(open.clone(), window, cx);
                                         } else {
                                             this.open_document_pub(open.clone(), window, cx);
@@ -12862,7 +13170,7 @@ impl Workspace {
                         Self::inspector_link(("outgoing-side", ix), &rel, None, cx)
                             .on_click(cx.listener(
                                 move |this, ev: &gpui::ClickEvent, window, cx| {
-                                    if ev.modifiers().secondary() {
+                                    if ev.modifiers().secondary(cx) {
                                         this.open_document_new_tab(open.clone(), window, cx);
                                     } else {
                                         this.open_document_pub(open.clone(), window, cx);
@@ -12962,7 +13270,7 @@ impl Workspace {
             .filter(|p| p.parent() == Some(daily_root.as_path()))
             .filter_map(|p| p.file_stem().map(|s| s.to_string_lossy().to_string()))
             .collect();
-        let month_name = crate::date_phrase::calendar_month(first, self.language());
+        let names = crate::date_phrase::calendar_months(first, self.language());
         let is_current_month = year == today.year() && month == today.month();
 
         let day_cell = |idx: usize, date: NaiveDate| {
@@ -13078,6 +13386,7 @@ impl Workspace {
         let nav = |icon: assets::IconName, delta: i32| {
             div()
                 .id(("cal-nav", (delta + 1) as usize))
+                .debug_selector(|| format!("cal-nav-{}", delta + 1))
                 .named_action(
                     if delta < 0 {
                         self.tr("Previous month", "Forrige måned")
@@ -13113,7 +13422,82 @@ impl Workspace {
                 }))
         };
 
+        let open = self.cal_open && !compact;
+        let toggle = div()
+            .id("cal-toggle")
+            .debug_selector(|| "cal-toggle".into())
+            .named_fold(self.tr("Calendar", "Kalender"), open, cx)
+            // The keyboard takes no room from the name.
+            .ring_inside(theme.ring)
+            .aria_value(names[0].clone())
+            .min_w_0()
+            .px_1()
+            .py_0p5()
+            .rounded(px(4.))
+            .cursor_pointer()
+            .hover(|s| s.bg(theme.muted.opacity(0.45)))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if compact {
+                    this.short_calendar_expanded = true;
+                    cx.notify();
+                    return;
+                }
+                this.cal_open = !this.cal_open;
+                this.short_calendar_expanded = false;
+                this.settings.panes.calendar = this.cal_open;
+                this.persist_settings(cx);
+                cx.notify();
+            }));
+        let arrow = Icon::new(if open {
+            assets::IconName::ChevronDown
+        } else {
+            assets::IconName::ChevronRight
+        })
+        .size_3()
+        .flex_none()
+        .text_color(theme.muted_foreground);
+        let (label, color) = (Metrics::get(cx).label, theme.foreground);
+        // The longest name of the month that has room beside the buttons.
+        let toggle = container_query(move |slot, window, _| {
+            // `px_1` at both ends, the gap and the arrow. The pixel is for
+            // rounding, so a name that fits is never cut.
+            let room = slot.width - window.rem_size() * 1.5 - px(1.);
+            let mut style = window.text_style();
+            style.font_weight = FontWeight::MEDIUM;
+            let fits = |name: &String| {
+                let run = style.to_run(name.len());
+                let text = window.text_system();
+                let line = text.shape_line(name.into(), label, &[run], None);
+                line.width <= room
+            };
+            let ix = names.iter().position(fits).unwrap_or(names.len() - 1);
+            let name = names[ix].clone();
+            h_flex().size_full().child(
+                toggle.child(
+                    h_flex()
+                        .gap_1()
+                        .items_center()
+                        .child(
+                            div()
+                                .debug_selector(|| format!("month-{name}"))
+                                .min_w_0()
+                                .truncate()
+                                .text_size(label)
+                                .font_medium()
+                                .text_color(color)
+                                .child(name),
+                        )
+                        .child(arrow),
+                ),
+            )
+        })
+        .flex_1()
+        .min_w_0()
+        .h(rems(24. / 13.))
+        .min_h(px(24.));
+
         v_flex()
+            .debug_selector(|| "calendar".into())
             .w_full()
             .flex_shrink_0()
             .border_t_1()
@@ -13127,54 +13511,12 @@ impl Workspace {
                     .pb_1()
                     .items_center()
                     .justify_between()
-                    .child(
-                        div()
-                            .id("cal-toggle")
-                            .named_action(self.tr("Calendar", "Kalender"), theme.ring)
-                            .aria_value(month_name.clone())
-                            .aria_expanded(self.cal_open && !compact)
-                            .px_1()
-                            .py_0p5()
-                            .rounded(px(4.))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(theme.muted.opacity(0.45)))
-                            .child(
-                                h_flex()
-                                    .gap_1()
-                                    .items_center()
-                                    .child(
-                                        div()
-                                            .text_size(Metrics::get(cx).label)
-                                            .font_medium()
-                                            .text_color(theme.foreground)
-                                            .child(month_name),
-                                    )
-                                    .child(
-                                        Icon::new(if self.cal_open && !compact {
-                                            assets::IconName::ChevronDown
-                                        } else {
-                                            assets::IconName::ChevronRight
-                                        })
-                                        .size_3()
-                                        .text_color(theme.muted_foreground),
-                                    ),
-                            )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if compact {
-                                    this.short_calendar_expanded = true;
-                                    cx.notify();
-                                    return;
-                                }
-                                this.cal_open = !this.cal_open;
-                                this.short_calendar_expanded = false;
-                                this.settings.panes.calendar = this.cal_open;
-                                this.persist_settings(cx);
-                                cx.notify();
-                            })),
-                    )
+                    .child(toggle)
                     .child(
                         h_flex()
-                            .gap_0p5()
+                            .flex_none()
+                            // A fourth button takes the gaps from the name.
+                            .when(is_current_month, |row| row.gap_0p5())
                             .items_center()
                             .child(nav(assets::IconName::ChevronLeft, -1))
                             .child(nav(assets::IconName::ChevronRight, 1))
@@ -13182,6 +13524,7 @@ impl Workspace {
                                 row.child(
                                     div()
                                         .id("cal-reset-month")
+                                        .debug_selector(|| "cal-reset-month".into())
                                         .named_action(
                                             self.tr("Show current month", "Vis inneværende måned"),
                                             theme.ring,
@@ -13210,6 +13553,7 @@ impl Workspace {
                             .child(
                                 div()
                                     .id("cal-open-today")
+                                    .debug_selector(|| "cal-open-today".into())
                                     .named_action(
                                         self.tr("Open today’s note", "Åpne dagens notat"),
                                         theme.ring,
@@ -13416,7 +13760,7 @@ impl Workspace {
                                 .hover(|s| s.bg(theme.muted.opacity(0.5)))
                                 .on_click(cx.listener(
                                     move |this, ev: &gpui::ClickEvent, window, cx| {
-                                        if ev.modifiers().secondary() {
+                                        if ev.modifiers().secondary(cx) {
                                             this.open_document_new_tab(path.clone(), window, cx);
                                         } else {
                                             this.open_document(path.clone(), window, cx);
@@ -13609,7 +13953,7 @@ impl Workspace {
                                 let rename_tag =
                                     self.tr("Rename tag…", "Gi emneknaggen nytt navn…");
                                 move |menu, _window, _cx| {
-                                    menu.item(
+                                    menu.accessibility_label(tag.clone()).item(
                                         PopupMenuItem::new(rename_tag)
                                             .icon(assets::IconName::SquarePen)
                                             .on_click({
@@ -13678,6 +14022,10 @@ impl Workspace {
         let tree_scroll = tree_state.read(cx).scroll_handle().clone();
         let vault_name = self.vault_name(cx);
         let inbox_count = self.inbox_count(cx);
+        let mut inbox = self.tr("Inbox", "Innboks").to_owned();
+        if inbox_count > 0 {
+            inbox = format!("{inbox} · {inbox_count}");
+        }
         // Six fixed actions share the rail, even at the minimum sidebar width.
         // The icons carry no words, so each tooltip names its shortcut too.
         let rail_tool = |id: &'static str, icon, label: String| {
@@ -13804,18 +14152,18 @@ impl Workspace {
                             rail_tool(
                                 "workspace-inbox",
                                 assets::IconName::Inbox,
-                                hotkeys::hint(cx, "open_inbox", self.tr("Inbox", "Innboks")),
+                                hotkeys::hint(cx, "open_inbox", &inbox),
                             ),
                             inbox_active,
                             cx,
                         )
                         // The count needs its own room beside the icon.
                         .when(inbox_count > 0, |button| {
-                            button.flex_none().label(if inbox_count > 99 {
+                            button.flex_none().child(ui.figure(if inbox_count > 99 {
                                 "99+".to_string()
                             } else {
                                 inbox_count.to_string()
-                            })
+                            }))
                         })
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.on_open_inbox(&OpenInbox, window, cx);
@@ -13915,7 +14263,11 @@ impl Workspace {
             })
             // ── Scrollable File Tree ──
             .child(
+                // The kit's tree has no name of its own.
                 div()
+                    .id("file-list")
+                    .role(Role::Group)
+                    .aria_label(self.tr("Files", "Filer"))
                     .relative()
                     .flex_1()
                     .min_h(px(120.))
@@ -13996,15 +14348,19 @@ impl Workspace {
                                         let row = ListItem::new(ix)
                                             .when(is_file, |row| row.role(Role::Button)
                                                 .accessibility_label(format!("{} {}", this.tr("Open", "Åpne"), display_label)))
+                                            // Nothing in it is listed, so there is nothing to unfold.
+                                            .when(is_folder && !entry.is_folder(), |row| row.role(Role::Button)
+                                                .accessibility_label(format!("{} {}", this.tr("Open folder", "Åpne mappe"), display_label)))
                                             .when(entry.is_folder(), |row| {
                                                 let action = if entry.is_expanded() {
                                                     this.tr("Collapse", "Slå sammen")
                                                 } else {
                                                     this.tr("Expand", "Utvid")
                                                 };
+                                                let name = folder_name(action, &display_label, cfg!(windows));
                                                 let tree = this.vault.read(cx).tree.clone();
                                                 row.role(Role::Button).aria_expanded(entry.is_expanded())
-                                                    .accessibility_label(format!("{action} {display_label}"))
+                                                    .accessibility_label(name)
                                                     // GPUI normally clicks the center of a control,
                                                     // which here would open the folder page instead.
                                                     .on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
@@ -14015,6 +14371,8 @@ impl Workspace {
                                                         window.dispatch_action(Box::new(gpui_kit::base::actions::Confirm { secondary: false }), cx);
                                                     })
                                             })
+                                            // Counted from zero, as each platform adds its own one.
+                                            .aria_level(depth)
                                             .when(entry_state.is_selected(), |row| row
                                                 .aria_active_descendant().font_semibold())
                                             .w_full()
@@ -14037,9 +14395,9 @@ impl Workspace {
                                             .child(
                                                 h_flex()
                                                     .w_full()
-                                                    .h_full()
+                                                    .h(ui.row)
                                                     .items_center()
-                                                    .children((0..depth).map(|_| {
+                                                    .children((0..depth).map(|step| {
                                                         div()
                                                             .w(px(TREE_STEP))
                                                             .h_full()
@@ -14048,6 +14406,7 @@ impl Workspace {
                                                             .pl(px(TREE_CHEVRON / 2.))
                                                             .child(
                                                                 div()
+                                                                    .debug_selector(|| format!("indent-{ix}-{step}"))
                                                                     .w(px(1.))
                                                                     .h_full()
                                                                     .bg(theme.border.opacity(0.28)),
@@ -14099,6 +14458,7 @@ impl Workspace {
                                                     } else {
                                                         div()
                                                             .id(("folder-label", ix))
+                                                            .debug_selector(|| format!("tree-{display_label}"))
                                                             .flex_1()
                                                             .min_w_0()
                                                             .truncate()
@@ -14107,8 +14467,10 @@ impl Workspace {
                                                                 let drag_label =
                                                                     display_label.clone();
                                                                 label
-                                                                    .role(Role::Button)
-                                                                    .aria_label(format!("{} {}", this.tr("Open folder", "Åpne mappe"), display_label))
+                                                                    // Else it is what the row says and does.
+                                                                    .when(entry.is_folder(), |label| label
+                                                                        .role(Role::Button)
+                                                                        .aria_label(format!("{} {}", this.tr("Open folder", "Åpne mappe"), display_label)))
                                                                     .cursor_pointer()
                                                                     .on_drag(
                                                                         path.clone(),
@@ -14170,7 +14532,7 @@ impl Workspace {
                                                 let path = path.clone();
                                                 move |this, ev: &gpui::ClickEvent, window, cx| {
                                                     if is_file {
-                                                        if ev.modifiers().secondary() {
+                                                        if ev.modifiers().secondary(cx) {
                                                             this.open_document_new_tab(
                                                                 path.clone(),
                                                                 window,
@@ -14378,14 +14740,16 @@ impl Workspace {
         let preview_group = self.layout.focused();
         let add_property = !has_frontmatter
             && self.settings.properties_visibility != crate::settings::PropertiesVisibility::Hidden;
+        let name = format!(
+            "{} · {}",
+            self.tr("Preview", "Forhåndsvisning"),
+            doc.read(cx).file_name()
+        );
+        let on_text = self.on_text && self.active_doc() == Some(doc);
         v_flex()
             .id("note-preview")
-            .role(Role::Document)
-            .aria_label(format!(
-                "{} · {}",
-                self.tr("Preview", "Forhåndsvisning"),
-                doc.read(cx).file_name()
-            ))
+            .role(Role::Group)
+            .when(!on_text, |page| page.aria_label(name.clone()))
             .track_focus(&doc.read(cx).preview_focus)
             .key_context("RistaPreview")
             .on_mouse_down(
@@ -14396,12 +14760,18 @@ impl Workspace {
                     }
                 }),
             )
-            .on_action(cx.listener(move |this, _: &input::Undo, _, cx| {
+            .on_action(cx.listener(move |this, _: &input::Undo, window, cx| {
+                if in_text_field(window) {
+                    return;
+                }
                 this.pending_preview_history
                     .push((undo_doc.clone(), Box::new(input::Undo)));
                 cx.notify();
             }))
-            .on_action(cx.listener(move |this, _: &input::Redo, _, cx| {
+            .on_action(cx.listener(move |this, _: &input::Redo, window, cx| {
+                if in_text_field(window) {
+                    return;
+                }
                 this.pending_preview_history
                     .push((redo_doc.clone(), Box::new(input::Redo)));
                 cx.notify();
@@ -14421,6 +14791,7 @@ impl Workspace {
                     page.column(div()).w_full().child(
                         crate::properties::add_property_row(
                             "properties-empty",
+                            page,
                             self.settings.language,
                             cx,
                         )
@@ -14449,6 +14820,7 @@ impl Workspace {
                             .markdown_extensions(preview::extensions(&folds, Some(&base_ctx), true))
                             .selectable(true)
                             .scrollable(true)
+                            .when(on_text, |text| text.accessible_page(name))
                             .on_link_click({
                                 let view = view.clone();
                                 move |link, _event, window, cx| {
@@ -14495,6 +14867,8 @@ impl Workspace {
         if let Some(page) = &self.folder {
             let page = self.render_folder_page(page, cx);
             return v_flex()
+                .id("folder-page")
+                .when(self.on_page, |page| self.name_page(page, cx))
                 .size_full()
                 .when(!self.zen && !self.single_editor_group(), |this| {
                     this.child(self.render_tab_bar(cx))
@@ -14569,7 +14943,7 @@ impl Workspace {
             .border_b_1()
             .border_color(cx.theme().border.opacity(0.55))
             .items_center()
-            .child(self.render_tab_strip(group, false, cx))
+            .child(self.render_tab_strip(group, None, cx))
             .into_any_element()
     }
 
@@ -14582,9 +14956,11 @@ impl Workspace {
     ) -> impl IntoElement {
         let ui = Metrics::get(cx);
         let count = entries.len();
-        let name = format!("{} ({count})", self.tr("Open notes", "Åpne notater"));
+        let notes = self.tr("Open notes", "Åpne notater");
+        let name = format!("{notes} ({count})");
         let view = cx.entity();
         Button::new(("pane-tab-picker", group.value()))
+            .debug_selector(|| "open-notes".into())
             .ghost()
             .small()
             .named_icon(name)
@@ -14592,11 +14968,12 @@ impl Workspace {
             .h(ui.target)
             .w(width)
             .text_color(cx.theme().muted_foreground)
-            .label(count.to_string())
+            .child(count.to_string())
             .dropdown_caret(true)
             .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, move |menu, _, cx| {
                 let selected = view.read(cx).layout.selected(group);
                 let menu = menu
+                    .accessibility_label(notes)
                     .scrollable(true)
                     .check_side(gpui_kit::component::Side::Right);
                 entries.iter().fold(menu, |menu, (token, label)| {
@@ -14617,9 +14994,10 @@ impl Workspace {
     fn render_tab_strip(
         &self,
         group: GroupId,
-        floating_in_title_bar: bool,
+        in_title_bar_of: Option<&Window>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let floating_in_title_bar = in_title_bar_of.is_some();
         let ui = Metrics::get(cx);
         let theme = cx.theme();
         let tokens = self.layout.group_tokens(group);
@@ -14664,8 +15042,12 @@ impl Workspace {
             px(208.)
         };
         let crowded = crowded_tabs(viewport.width, tabs.len(), ui);
+        let handles: Vec<FocusHandle> = tabs
+            .iter()
+            .map(|(_, index)| self.docs[*index].tab.clone())
+            .collect();
+        let tab_scroll = viewport.scroll.clone();
         let mut entries = Vec::new();
-        let tab_row = viewport.scroll.clone();
         let tab_items = tabs.into_iter().enumerate().map(|(index, (token, ix))| {
             let tab_title = &titles[ix];
             let title = tab_title.label();
@@ -14709,6 +15091,7 @@ impl Workspace {
                 .id(("pane-tab", token.value()))
                 .group("note-tab")
                 .named_action(label, theme.ring)
+                .track_focus(&self.docs[ix].tab)
                 .role(Role::Tab)
                 .aria_selected(is_selected)
                 .h(ui.target + px(2.))
@@ -14903,28 +15286,56 @@ impl Workspace {
                 this.on_new_file(&NewFile, window, cx);
             }));
 
-        h_flex()
+        let open_tabs = h_flex()
+            .id(("pane-open-tabs", group.value()))
+            .role(Role::TabList)
+            .aria_label(self.tr("Open notes", "Åpne notater"))
+            .min_w_0()
+            .h_full()
+            .gap(px(2.))
+            .items_center()
+            .overflow_x_scroll()
+            .track_scroll(&viewport.scroll)
+            .on_key_down(move |event, window, cx| {
+                let at = handles
+                    .iter()
+                    .position(|tab| tab.contains_focused(window, cx));
+                let next = at.and_then(|at| tab_step(&event.keystroke, at, handles.len()));
+                if let Some(next) = next {
+                    handles[next].focus(window, cx);
+                    tab_scroll.scroll_to_item(next);
+                    cx.stop_propagation();
+                }
+            })
+            .children(tab_items);
+        let menu = {
+            let view = view.clone();
+            move |menu, _: &mut Window, cx: &mut Context<PopupMenu>| {
+                Self::tab_menu(menu, &view, group, cx)
+            }
+        };
+        // Beside the tabs, the title bar on Linux answers with the window's
+        // menu. It does not hear of a click that a menu here takes.
+        let window_menu = in_title_bar_of.is_some_and(|window| {
+            matches!(
+                window.window_decorations(),
+                gpui::Decorations::Client { .. }
+            )
+        });
+        let (open_tabs, menu) = if window_menu {
+            (open_tabs.context_menu(menu).into_any_element(), None)
+        } else {
+            (open_tabs.into_any_element(), Some(menu))
+        };
+
+        let strip = h_flex()
             .id(("pane-tab-strip", group.value()))
             .w_full()
             .h_full()
             .gap(px(2.))
             .items_center()
             // Only the tabs scroll. Keep New note fully visible beside them.
-            .child(
-                h_flex()
-                    .id(("pane-open-tabs", group.value()))
-                    .role(Role::TabList)
-                    .aria_label(self.tr("Open notes", "Åpne notater"))
-                    .min_w_0()
-                    .h_full()
-                    .gap(px(2.))
-                    .items_center()
-                    .overflow_x_scroll()
-                    .track_scroll(&viewport.scroll)
-                    // The title bar on Linux answers with the window's menu.
-                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-                    .children(tab_items),
-            )
+            .child(open_tabs)
             .when_some(crowded, |strip, (_, width)| {
                 strip.child(self.open_tabs_button(group, entries, width, cx))
             })
@@ -14972,23 +15383,11 @@ impl Workspace {
                         this.open_document_new_tab(path, window, cx);
                     });
                 }
-            })
-            .context_menu({
-                let view = view.clone();
-                move |menu, window, cx| {
-                    // Beside the tabs, that title bar opens the window's menu.
-                    let window_menu = floating_in_title_bar
-                        && matches!(
-                            window.window_decorations(),
-                            gpui::Decorations::Client { .. }
-                        );
-                    if window_menu && !tab_row.bounds().contains(&window.mouse_position()) {
-                        return menu;
-                    }
-                    Self::tab_menu(menu, &view, group, cx)
-                }
-            })
-            .into_any_element()
+            });
+        match menu {
+            Some(menu) => strip.context_menu(menu).into_any_element(),
+            None => strip.into_any_element(),
+        }
     }
 
     fn render_editor_group(&self, group: GroupId, cx: &mut Context<Self>) -> AnyElement {
@@ -15019,11 +15418,13 @@ impl Workspace {
             .unwrap_or_else(|| self.render_empty_editor(cx).into_any_element());
         let view = cx.entity();
         let group_view = cx.entity();
+        let focused = group == self.layout.focused();
         v_flex()
             .id(("editor-group", group.value()))
             .role(Role::Group)
             .aria_label(self.tr("Editor pane", "Redigeringsfelt"))
-            .aria_selected(group == self.layout.focused())
+            .aria_selected(focused)
+            .when(focused && self.on_page, |pane| self.name_page(pane, cx))
             .overflow_hidden()
             .capture_any_mouse_down({
                 let group_view = group_view.clone();
@@ -15044,6 +15445,10 @@ impl Workspace {
                 let view = view.clone();
                 move |path, window, cx| {
                     view.update(cx, |this, cx| {
+                        let card = this.card_drag.as_ref();
+                        if card.is_some_and(|(from, drag)| *from == group && drag.is_upgradable()) {
+                            return;
+                        }
                         this.layout.focus(group);
                         this.open_document_new_tab(path.clone(), window, cx);
                     });
@@ -15101,6 +15506,11 @@ impl Workspace {
             (Axis::Vertical, true) => target.top_0().left_0().right_0().h(px(12.)),
             (Axis::Vertical, false) => target.bottom_0().left_0().right_0().h(px(12.)),
         }
+    }
+
+    /// A board card is dragged from the pane that was just pressed in.
+    pub(crate) fn drag_card(&mut self, label: gpui::AnyWeakEntity) {
+        self.card_drag = Some((self.layout.focused(), label));
     }
 
     fn focus_pane(&mut self, group: GroupId, cx: &mut Context<Self>) {
@@ -15457,6 +15867,7 @@ impl Workspace {
                     crumbs = crumbs.child(
                         div()
                             .id("crumb-name")
+                            .debug_selector(|| "crumb-name".into())
                             .named_action(
                                 format!("{} {stem}", self.tr("Rename", "Gi nytt navn til")),
                                 theme.ring,
@@ -15531,12 +15942,13 @@ impl Workspace {
     /// capture-phase action listener sees `Paste` before the editor's own
     /// handler (⌘V arrives as the action, not a raw key event — the menu's
     /// key equivalent intercepts it on macOS).
-    fn editor_container(&self, doc: &Entity<Document>, cx: &mut Context<Self>) -> Div {
+    fn editor_container(&self, doc: &Entity<Document>, cx: &mut Context<Self>) -> Stateful<Div> {
         let context_doc = doc.clone();
         let note_style = doc.read(cx).resolved_style.clone();
         let undo_doc = doc.clone();
         let redo_doc = doc.clone();
         div()
+            .id("source-editor")
             .size_full()
             .px_3()
             .py_4()
@@ -15551,7 +15963,7 @@ impl Workspace {
             .capture_any_mouse_down(cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                 if event.button == MouseButton::Right {
                     context_doc.update(cx, |doc, cx| doc.prepare_source_menu(event.position, cx));
-                } else if event.button == MouseButton::Left && event.modifiers.secondary() {
+                } else if event.button == MouseButton::Left && event.modifiers.secondary(cx) {
                     // ⌘+click in Source mode follows [[wikilinks]] and URLs under the clicked offset.
                     let doc = context_doc.clone();
                     let view = cx.entity();
@@ -16211,7 +16623,7 @@ impl Workspace {
         )
     }
 
-    fn render_graph_dock_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_graph_dock_panel(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
             .size_full()
             .bg(cx.theme().group_box)
@@ -16224,7 +16636,11 @@ impl Workspace {
                     // Cached: workspace redraws (agent streaming, typing)
                     // reuse the graph's last frame unless it notifies.
                     .when_some(self.graph_dock.clone(), |this, graph| {
-                        this.child(graph.cached(StyleRefinement::default().size_full()))
+                        this.child(gpui_kit::base::cached_unless_a11y(
+                            graph.into(),
+                            StyleRefinement::default().size_full(),
+                            window,
+                        ))
                     }),
             )
     }
@@ -16233,6 +16649,25 @@ impl Workspace {
         self.hotkey_warning = crate::hotkeys::warning(cx);
         cx.notify();
     }
+}
+
+/// Whether a text field has the keyboard. With nothing left to undo it passes
+/// Undo on, and that is not meant for the note beside it.
+pub(crate) fn in_text_field(window: &Window) -> bool {
+    let contexts = window.context_stack();
+    contexts.iter().any(|context| context.contains("Input"))
+}
+
+/// A press on `element` is for what it does. In Live the block it stands in
+/// then stays as it is, wherever the button is let go.
+pub(crate) fn takes_press<E: InteractiveElement>(
+    element: E,
+    workspace: &WeakEntity<Workspace>,
+) -> E {
+    let workspace = workspace.clone();
+    element.on_mouse_down(MouseButton::Left, move |_, _, cx| {
+        let _ = workspace.update(cx, |ws, _| ws.press_taken = true);
+    })
 }
 
 /// Where the keyboard has left the note's own caret: at rest, or in an open
@@ -16272,6 +16707,8 @@ pub(crate) fn away_from_caret<E: InteractiveElement>(
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.viewport = content_bounds(window).size;
+        self.on_page = self.focus_handle.is_focused(window);
+        self.on_text = self.at_text(window, cx);
         self.by_hand = self.by_hand.saturating_sub(1);
         // Also from the menu bar, which no key or click in the window tells of.
         let panes = self.panes();
@@ -16476,13 +16913,17 @@ impl Render for Workspace {
                         .w_full()
                         .h_0()
                         .overflow_hidden()
+                        // With nothing left the editor passes them on, and the
+                        // workspace would ask it again in every frame.
+                        .on_action(|_: &input::Undo, _, _| {})
+                        .on_action(|_: &input::Redo, _, _| {})
                         .child(self.editor_container(&document, cx)),
                 )
             })
             .bg(background)
             .key_context("Rista")
             .track_focus(&self.focus_handle)
-            .child(self.render_resting(cx))
+            .child(self.render_resting(window, cx))
             .child(Self::hear_the_button(cx))
             // An open suggestion menu takes these keys before a list
             // continues, a block splits or the caret moves.
@@ -16534,7 +16975,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_save))
             .on_action(cx.listener(Self::on_save_as))
             .on_action(cx.listener(|this, _: &input::Undo, window, cx| {
-                if window.has_active_dialog(cx) || this.folder.is_some() || this.graph.is_some() {
+                let elsewhere = this.folder.is_some() || this.graph.is_some();
+                if window.has_active_dialog(cx) || elsewhere || in_text_field(window) {
                     return;
                 }
                 if this.settings.view_mode == ViewMode::Live {
@@ -16550,7 +16992,8 @@ impl Render for Workspace {
                 }
             }))
             .on_action(cx.listener(|this, _: &input::Redo, window, cx| {
-                if window.has_active_dialog(cx) || this.folder.is_some() || this.graph.is_some() {
+                let elsewhere = this.folder.is_some() || this.graph.is_some();
+                if window.has_active_dialog(cx) || elsewhere || in_text_field(window) {
                     return;
                 }
                 if this.settings.view_mode == ViewMode::Live {
@@ -16654,6 +17097,8 @@ impl Render for Workspace {
             })
             .child(div().flex_1().min_h_0().px_1().child(if !has_workspace {
                 div()
+                    .id("start-page")
+                    .when(self.on_page, |page| self.name_page(page, cx))
                     .size_full()
                     .p(gutter)
                     .child(
@@ -16758,12 +17203,13 @@ impl Render for Workspace {
                                                 })
                                                 .child(div().flex_1().min_h_0().child({
                                                     if let Some(graph) = self.graph.clone() {
-                                                        let graph = graph
-                                                            .cached(
+                                                        let graph =
+                                                            gpui_kit::base::cached_unless_a11y(
+                                                                graph.into(),
                                                                 StyleRefinement::default()
                                                                     .size_full(),
-                                                            )
-                                                            .into_any_element();
+                                                                window,
+                                                            );
                                                         if self.zen || self.single_editor_group() {
                                                             graph
                                                         } else {
@@ -16897,7 +17343,7 @@ impl Render for Workspace {
             })
             .when_some(self.peek.as_ref(), |this, (kind, pos)| {
                 this.capture_any_mouse_down(cx.listener(|this, _, _, cx| this.dismiss_peek(cx)))
-                    .on_scroll_wheel(cx.listener(|this, _, _, cx| this.dismiss_peek(cx)))
+                    .on_scroll(cx.listener(|this, _, _, cx| this.dismiss_peek(cx)))
                     .child(self.render_peek_card(kind, *pos, window, cx))
             })
             .when_some(self.file_menu.clone(), |this, (menu, pos)| {
@@ -16914,9 +17360,17 @@ impl Render for Workspace {
         div()
             .relative()
             .size_full()
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                let key = &event.keystroke;
+                if key.key == "escape" && !key.modifiers.modified() && this.escape_problem() {
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
             .child(workspace)
+            .children(self.said_file_states(cx))
             .when_some(self.status_note.clone(), |root, message| {
-                root.child(self.render_message(message, cx))
+                root.child(self.message_card(message, cx))
             })
     }
 }
@@ -17150,6 +17604,15 @@ fn folder_note_count(item: &gpui_kit::component::tree::TreeItem) -> usize {
             }
         })
         .sum()
+}
+
+/// The name of a row that folds. Windows is told whether it is folded, and
+/// Narrator says a row twice when both that and its name change.
+fn folder_name(action: &str, folder: &str, windows: bool) -> String {
+    match windows {
+        true => folder.to_owned(),
+        false => format!("{action} {folder}"),
+    }
 }
 
 fn folder_accent_color(name: &str, theme: &gpui_kit::component::ThemeColor) -> Hsla {
@@ -17453,10 +17916,10 @@ pub(crate) fn template_files(root: &std::path::Path, templates_dir: &str) -> Vec
 
 /// `YYYY-MM-DD` / `YYYY/MM/DD` property values get the date picker;
 /// datetimes stay text so a pick can't silently drop a time.
-fn is_iso_date(s: &str) -> Option<chrono::NaiveDate> {
+fn is_iso_date(s: &str) -> Option<jiff::civil::Date> {
     let s = s.trim();
     for fmt in ["%Y-%m-%d", "%Y/%m/%d"] {
-        if let Ok(d) = chrono::NaiveDate::parse_from_str(s, fmt) {
+        if let Ok(d) = jiff::civil::Date::strptime(fmt, s) {
             return Some(d);
         }
     }
@@ -17511,16 +17974,24 @@ fn update_hover_preview(
 
 impl Render for TreeDragPreview {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px_2()
-            .py_1()
-            .rounded(cx.theme().radius)
-            .bg(cx.theme().popover)
-            .border_1()
-            .border_color(cx.theme().border)
-            .text_label()
-            .child(self.label.clone())
+        drag_label(&self.label, cx)
     }
+}
+
+/// The label that follows the pointer. It takes no colour from the page it
+/// was dragged from, so it has its own.
+pub(crate) fn drag_label(label: &SharedString, cx: &App) -> Div {
+    div()
+        .debug_selector(|| "drag-label".into())
+        .px_2()
+        .py_1()
+        .rounded(cx.theme().radius)
+        .bg(cx.theme().popover)
+        .border_1()
+        .border_color(cx.theme().border)
+        .text_label()
+        .text_color(cx.theme().popover_foreground)
+        .child(label.clone())
 }
 
 /// Four seconds, and longer for a message that takes longer to read.
@@ -17891,6 +18362,16 @@ mod preview_tab_tests {
         let (single, larger_picker) = crowded_tabs(px(182.), 12, ui).unwrap();
         assert!(larger_picker > picker);
         assert_eq!(single + px(2.) + larger_picker, px(182.));
+        // The button has half an em at both ends, a gap and an arrow, and
+        // digits that are wide in some fonts.
+        for text in [13., 16., 20.] {
+            for (count, digits) in [(6, 1.), (12, 2.), (120, 3.)] {
+                let ui = Density::Compact.metrics(text);
+                let (_, picker) = crowded_tabs(width, count, ui).unwrap();
+                let needs = text * (1. + 0.25 + 0.875 + 0.875 * 0.65 * digits);
+                assert!(picker >= px(needs), "{count} at {text}: {picker}");
+            }
+        }
     }
 
     #[test]
@@ -18126,6 +18607,13 @@ mod import_tests {
         let sub = TreeItem::new("/nonexistent/sub", "sub").children([leaf_a, leaf_b]);
         let root = TreeItem::new("/nonexistent/root", "root").children([sub, leaf_c]);
         assert_eq!(super::folder_note_count(&root), 3);
+    }
+
+    #[test]
+    fn the_name_of_a_folder_does_not_change_on_windows() {
+        let name = |action, windows| super::folder_name(action, "Places", windows);
+        assert_eq!(name("Expand", true), name("Collapse", true));
+        assert_eq!(name("Collapse", false), "Collapse Places");
     }
 
     #[test]

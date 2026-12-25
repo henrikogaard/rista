@@ -155,7 +155,7 @@ they have been checked.
 | **Links** | **Check links** | Links whose target is missing, and notes that nothing links to. Select a row to open the note. **Check again** rereads the vault. |
 | **Attachments** | **Browse attachments**, **Unused attachments** | The list described above. |
 | **Compatibility** | **Check vault compatibility** | The [compatibility check](vault-settings-import.md#check-compatibility) with its three totals. **Settings from this vault** lists what can be imported and imports what you leave ticked. It stands above the findings while it has something to bring in. |
-| **Deleted files** | **Restore deleted files** | Files moved to the vault trash, newest first, with the folder they came from, the day they went and their first words. **Restore** puts one back where it was. |
+| **Deleted files** | **Restore deleted files** | Files moved to the vault trash, newest first, with the folder they came from, the day they went and their first words. **Restore** puts one back where it was, or at the top of the vault if its folder is not known. |
 
 If a file cannot be restored, for example because its old place is taken, it
 stays in the trash and the status bar says so. Nothing on this page deletes a

@@ -160,8 +160,9 @@ impl Workspace {
                     if !this.write_open_cells(window, cx) {
                         return;
                     }
-                    if this.save_all(cx).is_err() {
+                    if let Err(unsaved) = this.save_all(cx) {
                         this.note_unsaved(
+                            &unsaved,
                             this.tr(
                                 "Save your changes before creating a vault.",
                                 "Lagre endringene før du oppretter et hvelv.",

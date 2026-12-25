@@ -1,6 +1,7 @@
 //! Maintenance: one page for a vault's links, attachments, compatibility
 //! check and deleted files. Each used to be a dialog of its own.
 use super::*;
+use crate::history::deleted_at;
 use crate::link_health::LinkHealth;
 use folder_dashboard::{PageTool, ToolKind};
 
@@ -20,13 +21,8 @@ struct Deleted {
     trashed: String,
     original: String,
     at: Option<i64>,
-    /// The first words of a deleted note.
-    excerpt: String,
-}
-
-/// When a file went to the trash. Its name there is `<seconds>--<name>`.
-fn deleted_at(trashed: &str) -> Option<i64> {
-    trashed.split_once("--")?.0.parse().ok()
+    /// The first words of a deleted note, once its row is on show.
+    excerpt: Option<String>,
 }
 
 fn deleted_excerpt(path: &Path) -> String {
@@ -142,7 +138,7 @@ impl Workspace {
         // The offer to review this vault's settings is taken up, whichever
         // way the page was opened.
         if part == Part::Compatibility {
-            self.offer_answered();
+            self.offer_answered(None);
         }
         if self.tool_page() == Some(ToolKind::Care) {
             cx.notify();
@@ -211,22 +207,29 @@ impl Workspace {
         let Some(root) = self.vault.read(cx).root.clone() else {
             return;
         };
-        if crate::history::restore(&root, trashed).is_ok() {
-            self.note_status(
+        match crate::history::restore(&root, trashed) {
+            Ok(()) => self.note_status(
                 self.settings.language.pick(
                     format!("Restored {original}"),
                     format!("Gjenopprettet {original}"),
                 ),
                 cx,
-            );
-        } else {
-            self.note_problem(
+            ),
+            // The file itself, or the index that knows its place.
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => self.note_problem(
+                self.tr(
+                    "Cannot restore before the vault is downloaded. Download it in Finder and try again.",
+                    "Kan ikke gjenopprette før hvelvet er lastet ned. Last det ned i Finder og prøv igjen.",
+                ),
+                cx,
+            ),
+            Err(_) => self.note_problem(
                 self.tr(
                     "Cannot restore. Check the original location and file availability.",
                     "Kan ikke gjenopprette. Kontroller originalplasseringen og tilgangen til filen.",
                 ),
                 cx,
-            );
+            ),
         }
         self.vault.update(cx, |vault, cx| vault.refresh(cx));
         if let Some(care) = &self.care {
@@ -263,7 +266,7 @@ impl Care {
             self.deleted.clear();
             return;
         };
-        let mut known: HashMap<String, String> = self
+        let mut known: HashMap<String, Option<String>> = self
             .deleted
             .drain(..)
             .map(|deleted| (deleted.trashed, deleted.excerpt))
@@ -272,9 +275,7 @@ impl Care {
             .into_iter()
             .map(|entry| Deleted {
                 at: deleted_at(&entry.trashed),
-                excerpt: known.remove(&entry.trashed).unwrap_or_else(|| {
-                    deleted_excerpt(&crate::history::trashed_path(&root, &entry.trashed))
-                }),
+                excerpt: known.remove(&entry.trashed).flatten(),
                 trashed: entry.trashed,
                 original: entry.original,
             })
@@ -282,6 +283,19 @@ impl Care {
         // Newest first: the file just deleted is the one looked for.
         self.deleted
             .sort_by_key(|deleted| std::cmp::Reverse(deleted.at));
+        self.read_excerpts(cx);
+    }
+
+    /// The trash can hold thousands of files. Open only those on show.
+    fn read_excerpts(&mut self, cx: &App) {
+        let Some(root) = &self.vault.read(cx).root else {
+            return;
+        };
+        for deleted in self.deleted.iter_mut().take(self.rows) {
+            deleted.excerpt.get_or_insert_with(|| {
+                deleted_excerpt(&crate::history::trashed_path(root, &deleted.trashed))
+            });
+        }
     }
 
     fn open(&self, path: PathBuf) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
@@ -309,6 +323,7 @@ impl Care {
                 ))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.rows += 2 * ROWS;
+                    this.read_excerpts(cx);
                     cx.notify();
                 }))
         })
@@ -543,16 +558,20 @@ impl Care {
                             .flex_1()
                             .min_w_0()
                             .child(div().w_full().truncate().font_medium().child(name))
-                            .when(!deleted.excerpt.is_empty(), |text| {
-                                text.child(
-                                    div()
-                                        .w_full()
-                                        .truncate()
-                                        .text_label()
-                                        .text_color(muted)
-                                        .child(deleted.excerpt.clone()),
-                                )
-                            }),
+                            .children(
+                                deleted
+                                    .excerpt
+                                    .clone()
+                                    .filter(|excerpt| !excerpt.is_empty())
+                                    .map(|excerpt| {
+                                        div()
+                                            .w_full()
+                                            .truncate()
+                                            .text_label()
+                                            .text_color(muted)
+                                            .child(excerpt)
+                                    }),
+                            ),
                     )
                     .children(folder.map(|folder| {
                         div()
@@ -706,6 +725,9 @@ impl Render for Care {
             .child(tabs)
             .child(body);
         v_flex()
+            .id("care")
+            .role(Role::Group)
+            .aria_label(lang.text("Maintenance", "Vedlikehold"))
             .size_full()
             .tab_group()
             .track_focus(&self.focus)
@@ -723,12 +745,66 @@ impl Render for Care {
 
 #[cfg(test)]
 mod tests {
-    use super::deleted_at;
+    use super::{deleted_at, ROWS};
+    use crate::headless::{open_note, start};
+    use crate::settings::Settings;
+    use gpui_kit::AppContext as _;
+
+    #[gpui_kit::test]
+    fn only_the_deleted_files_on_show_are_opened(cx: &mut gpui_kit::TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().canonicalize().unwrap();
+        let trash = root.join(".rista/trash");
+        std::fs::create_dir_all(&trash).unwrap();
+        std::fs::write(root.join("Note.md"), "Here.\n").unwrap();
+        for time in 0..ROWS + 5 {
+            let name = format!("{}--Log {time}.md", 1_000 + time);
+            std::fs::write(trash.join(name), format!("Day {time}.\n")).unwrap();
+        }
+        start(&Settings::default(), cx);
+        let record = open_note(&root, "Note.md", cx);
+        let workspace = record.workspace.upgrade().unwrap();
+        cx.update_window(record.window, |_, window, cx| {
+            workspace.update(cx, |ws, cx| ws.show_trash(window, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let care = workspace.read_with(cx, |ws, _| ws.care.clone().unwrap());
+        care.read_with(cx, |care, _| {
+            assert_eq!(care.deleted.len(), ROWS + 5);
+            assert_eq!(care.deleted[0].original, "Log 104.md");
+            assert_eq!(care.deleted[0].excerpt.as_deref(), Some("Day 104."));
+            let read = |deleted: &&super::Deleted| deleted.excerpt.is_some();
+            assert_eq!(care.deleted.iter().filter(read).count(), ROWS);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_deleted_file_waits_for_the_index_to_be_downloaded(cx: &mut gpui_kit::TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().canonicalize().unwrap();
+        let trash = root.join(".rista/trash");
+        std::fs::create_dir_all(&trash).unwrap();
+        std::fs::write(root.join("Note.md"), "Here.\n").unwrap();
+        std::fs::write(trash.join("1--Log.md"), "Deleted.\n").unwrap();
+        std::fs::write(trash.join(".index.json.icloud"), "pending").unwrap();
+        start(&Settings::default(), cx);
+        let record = open_note(&root, "Note.md", cx);
+        let workspace = record.workspace.upgrade().unwrap();
+        workspace.update(cx, |ws, cx| {
+            ws.restore_deleted("1--Log.md", "Log.md", cx);
+            let said = ws.status_note.as_ref().unwrap().message();
+            assert!(said.contains("Download it in Finder"), "{said}");
+        });
+        assert!(!root.join("Log.md").exists());
+    }
 
     #[test]
     fn a_deleted_file_remembers_when_it_went() {
         assert_eq!(deleted_at("1797559141--Sound map.md"), Some(1_797_559_141));
         assert_eq!(deleted_at("1797559141--a--b.md"), Some(1_797_559_141));
+        // One that was merged into another note.
+        assert_eq!(deleted_at("1797559141-52-3-0--a.md"), Some(1_797_559_141));
         assert_eq!(deleted_at("Sound map.md"), None);
         assert_eq!(deleted_at("soon--Sound map.md"), None);
     }

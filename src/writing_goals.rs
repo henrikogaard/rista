@@ -100,10 +100,13 @@ impl Workspace {
             move |_, _, cx| {
                 view.update(cx, |this, cx| {
                     if this.writing_document(cx) != Some(&doc) || doc.read(cx).path != path {
-                        error.set(Some(lang.text(
-                            "The active note changed. Reopen writing goals.",
-                            "Aktivt notat ble endret. Åpne skrivemål på nytt.",
-                        )));
+                        error.set(crate::dialogs::refused(
+                            lang.text(
+                                "The active note changed. Reopen writing goals.",
+                                "Aktivt notat ble endret. Åpne skrivemål på nytt.",
+                            ),
+                            cx,
+                        ));
                         cx.notify();
                         return false;
                     }
@@ -123,10 +126,13 @@ impl Workspace {
                             None,
                         );
                         if crate::windows::save_preferences(merged, cx).is_err() {
-                            error.set(Some(lang.text(
-                                "Could not save the goal. Try again.",
-                                "Kunne ikke lagre målet. Prøv igjen.",
-                            )));
+                            error.set(crate::dialogs::refused(
+                                lang.text(
+                                    "Could not save the goal. Try again.",
+                                    "Kunne ikke lagre målet. Prøv igjen.",
+                                ),
+                                cx,
+                            ));
                             cx.notify();
                             return false;
                         }
@@ -198,7 +204,7 @@ impl Workspace {
                             cx,
                         ))
                         .when_some(error.get(), |form, message| {
-                            form.child(crate::dialogs::problem("goal-error", message, cx))
+                            form.child(crate::dialogs::refusal("goal-error", message, cx))
                         }),
                 )
                 .footer(dialog_footer(

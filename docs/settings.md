@@ -13,10 +13,10 @@ keyword, such as `editor wrap`.
 
 With the field empty, ↑ and ↓ walk the categories and Return moves to the
 first control on the page. While you search, ↑ and ↓ select a result and
-Return opens it. Use Space on a switch or a choice, and Tab or Shift-Tab to
-move between controls. Choose **Results** above an opened result to return
-to your search and selected row. Clear the field to return to the category
-you came from.
+Return opens it. Use Space on a switch or a choice, ← and → between the
+choices in a row, and Tab or Shift-Tab to move between controls. Choose
+**Results** above an opened result to return to your search and selected row.
+Clear the field to return to the category you came from.
 
 Longer pages and tools have a place there too:
 

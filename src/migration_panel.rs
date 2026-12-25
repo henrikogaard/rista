@@ -157,7 +157,7 @@ impl Migration {
                 if s.is_empty() {
                     l.text("Unbound", "Ikke tilordnet").to_string()
                 } else {
-                    Keystroke::parse(s)
+                    hotkeys::parse_keystroke(s)
                         .ok()
                         .map(|k| Kbd::format(&k))
                         .unwrap_or_else(|| s.to_string())

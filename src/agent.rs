@@ -2,6 +2,7 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::io::{self, BufRead, BufReader, Read, Write};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -980,6 +981,8 @@ pub fn slice_lines(text: &str, line: Option<usize>, limit: Option<usize>) -> Str
     result
 }
 
+/// The lines that differ, as a patch without the lines around them. Below its
+/// first three lines, a line that begins with `@@` leads to the next place.
 pub fn simple_diff(path: &str, old_text: &str, new_text: &str) -> String {
     let old = old_text.lines().collect::<Vec<_>>();
     let new = new_text.lines().collect::<Vec<_>>();
@@ -993,26 +996,94 @@ pub fn simple_diff(path: &str, old_text: &str, new_text: &str) -> String {
     if prefix == old.len() && prefix == new.len() {
         return String::new();
     }
-    let old_end = old.len().saturating_sub(suffix);
-    let new_end = new.len().saturating_sub(suffix);
-    let mut diff = format!(
-        "--- {path}\n+++ {path}\n@@ -{},{} +{},{} @@\n",
-        prefix + 1,
-        old_end.saturating_sub(prefix),
-        prefix + 1,
-        new_end.saturating_sub(prefix)
-    );
-    for line in &old[prefix..old_end] {
-        diff.push('-');
-        diff.push_str(line);
-        diff.push('\n');
-    }
-    for line in &new[prefix..new_end] {
-        diff.push('+');
-        diff.push_str(line);
-        diff.push('\n');
+    let old = &old[..old.len() - suffix];
+    let new = &new[..new.len() - suffix];
+    let places = changed_places(&old[prefix..], &new[prefix..])
+        .unwrap_or_else(|| vec![(0..old.len() - prefix, 0..new.len() - prefix)]);
+    let mut diff = format!("--- {path}\n+++ {path}\n");
+    for (removed, added) in places {
+        let removed = prefix + removed.start..prefix + removed.end;
+        let added = prefix + added.start..prefix + added.end;
+        // Where a side has no line, the number is that of the line above.
+        diff.push_str(&format!(
+            "@@ -{},{} +{},{} @@\n",
+            removed.start + usize::from(!removed.is_empty()),
+            removed.len(),
+            added.start + usize::from(!added.is_empty()),
+            added.len()
+        ));
+        for (sign, lines) in [('-', &old[removed]), ('+', &new[added])] {
+            for line in lines {
+                diff.push(sign);
+                diff.push_str(line);
+                diff.push('\n');
+            }
+        }
     }
     diff
+}
+
+/// How many steps `changed_places` may take, which is some ten milliseconds.
+/// They are enough for about 2800 removed and added lines, however long the
+/// note is.
+const DIFF_STEPS: usize = 4_000_000;
+
+/// The places where lines of `old` were removed and lines of `new` added, as
+/// few lines as can be. `None` when it takes too long to find them.
+fn changed_places(old: &[&str], new: &[&str]) -> Option<Vec<(Range<usize>, Range<usize>)>> {
+    // Myers' algorithm. `rounds[d][i]` is the furthest line of `old` that can be
+    // reached with `d` changes when `i` of them are removals. At line `x` of
+    // `old` one is then at line `x + d - 2 * i` of `new`.
+    let mut rounds: Vec<Vec<usize>> = Vec::new();
+    // Where one more change leads from the round before, and whether it is an
+    // added line. The other choice is a removed one.
+    let change = |before: &[usize], i: usize| {
+        let added = before.get(i).copied();
+        let removed = i.checked_sub(1).map(|i| before[i] + 1);
+        (added.max(removed).unwrap_or(0), added >= removed)
+    };
+    let mut steps = 0;
+    'search: loop {
+        let d = rounds.len();
+        let mut round = Vec::with_capacity(d + 1);
+        for i in 0..=d {
+            let mut x = rounds.last().map_or(0, |before| change(before, i).0);
+            let mut y = x + d - 2 * i;
+            while x < old.len() && y < new.len() && old[x] == new[y] {
+                (x, y) = (x + 1, y + 1);
+                steps += 1;
+            }
+            if x >= old.len() && y >= new.len() {
+                break 'search;
+            }
+            steps += 1;
+            if steps > DIFF_STEPS {
+                return None;
+            }
+            round.push(x);
+        }
+        rounds.push(round);
+    }
+    // The way back, one change at a time.
+    let mut places: Vec<(Range<usize>, Range<usize>)> = Vec::new();
+    let (mut x, mut y) = (old.len(), new.len());
+    for (d, before) in rounds.iter().enumerate().rev() {
+        let d = d + 1;
+        let i = (x + d - y) / 2;
+        let (after, added) = change(before, i);
+        let after = (after, after + d - 2 * i);
+        (x, y) = match added {
+            true => (after.0, after.1 - 1),
+            false => (after.0 - 1, after.1),
+        };
+        match places.last_mut() {
+            // Nothing stayed between this change and the one below it.
+            Some((old, new)) if (old.start, new.start) == after => (old.start, new.start) = (x, y),
+            _ => places.push((x..after.0, y..after.1)),
+        }
+    }
+    places.reverse();
+    Some(places)
 }
 
 #[cfg(test)]
@@ -1554,6 +1625,116 @@ mod tests {
             simple_diff("note.md", "before\nkeep\n", "after\nkeep\n"),
             "--- note.md\n+++ note.md\n@@ -1,1 +1,1 @@\n-before\n+after\n"
         );
+    }
+
+    #[test]
+    fn a_diff_leaves_out_the_lines_between_two_changes() {
+        let disk = "# Rows\n\n| A | B |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n";
+        let local = disk
+            .replace("| 1 |", "| 1own |")
+            .replace("| three | 3 |\n", "");
+        assert_eq!(
+            simple_diff("a.md", disk, &format!("New.\n{local}")),
+            "--- a.md\n+++ a.md\n@@ -0,0 +1,1 @@\n+New.\n\
+             @@ -5,1 +6,1 @@\n-| one | 1 |\n+| one | 1own |\n\
+             @@ -7,1 +7,0 @@\n-| three | 3 |\n"
+        );
+    }
+
+    /// `old` with the patch applied, as another program reads it.
+    fn patched(old: &str, patch: &str) -> String {
+        let mut old = old.lines();
+        let (mut read, mut new) = (0, Vec::new());
+        let mut left = [0; 2];
+        for line in patch.lines().skip(2) {
+            if left == [0; 2] {
+                let sides = line.strip_prefix("@@ -").unwrap().strip_suffix(" @@");
+                let (from, to) = sides.unwrap().split_once(" +").unwrap();
+                let [from, to] = [from, to].map(|side| {
+                    let (line, count) = side.split_once(',').unwrap();
+                    let count = count.parse::<usize>().unwrap();
+                    let above = line.parse::<usize>().unwrap() - usize::from(count > 0);
+                    (above, count)
+                });
+                new.extend(old.by_ref().take(from.0 - read));
+                assert_eq!(new.len(), to.0, "{patch}");
+                read = from.0 + from.1;
+                left = [from.1, to.1];
+            } else if let Some(removed) = line.strip_prefix('-') {
+                assert_eq!(old.next(), Some(removed));
+                left[0] -= 1;
+            } else {
+                new.push(line.strip_prefix('+').unwrap());
+                left[1] -= 1;
+            }
+        }
+        assert_eq!(left, [0; 2]);
+        new.extend(old);
+        new.iter().map(|line| format!("{line}\n")).collect()
+    }
+
+    #[test]
+    fn a_diff_is_right_and_as_short_as_can_be() {
+        // Every pair of notes with up to five lines of two kinds.
+        let notes: Vec<Vec<&str>> = (0..6)
+            .flat_map(|lines| (0..1 << lines).map(move |bits| (lines, bits)))
+            .map(|(lines, bits)| (0..lines).map(|i| ["- a", "+ b"][bits >> i & 1]).collect())
+            .collect();
+        let text = |note: &[&str]| {
+            note.iter()
+                .map(|line| format!("{line}\n"))
+                .collect::<String>()
+        };
+        for old in &notes {
+            for new in &notes {
+                let patch = simple_diff("n.md", &text(old), &text(new));
+                assert_eq!(patched(&text(old), &patch), text(new), "{patch}");
+                // The longest run of lines that both have, in order.
+                let mut same = vec![vec![0; new.len() + 1]; old.len() + 1];
+                for (i, a) in old.iter().enumerate() {
+                    for (j, b) in new.iter().enumerate() {
+                        same[i + 1][j + 1] = match a == b {
+                            true => same[i][j] + 1,
+                            false => same[i][j + 1].max(same[i + 1][j]),
+                        };
+                    }
+                }
+                let differ = old.len() + new.len() - 2 * same[old.len()][new.len()];
+                let shown = patch.lines().skip(2).filter(|line| !line.starts_with('@'));
+                assert_eq!(shown.count(), differ, "{patch}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_long_note_is_compared_and_one_that_is_all_new_is_shown_whole() {
+        let line = |i: usize| format!("Line {i}.\n");
+        let old: String = (0..100_000).map(line).collect();
+        let new = old
+            .replace("Line 7.\n", "")
+            .replace("Line 99990.\n", "Mine.\n");
+        assert_eq!(
+            simple_diff("n.md", &old, &new),
+            "--- n.md\n+++ n.md\n@@ -8,1 +7,0 @@\n-Line 7.\n\
+             @@ -99991,1 +99990,1 @@\n-Line 99990.\n+Mine.\n"
+        );
+        // A long text is pasted near the top, and a line further down is new.
+        let old: String = (0..5_000).map(line).collect();
+        let pasted: String = (10_000..11_500).map(line).collect();
+        let new = old
+            .replace("Line 100.\n", &format!("{pasted}Line 100.\n"))
+            .replace("Line 4900.\n", "Mine.\n");
+        let patch = simple_diff("n.md", &old, &new);
+        let places: Vec<_> = patch.lines().filter(|line| line.starts_with('@')).collect();
+        assert_eq!(places, ["@@ -100,0 +101,1500 @@", "@@ -4901,1 +6401,1 @@"]);
+        // One line of many is the same, which is not looked for.
+        let old: String = (0..20_000).map(line).collect();
+        let new: String = (0..20_000)
+            .map(|i| line(if i == 9_000 { i } else { i + 50_000 }))
+            .collect();
+        let patch = simple_diff("n.md", &old, &new);
+        assert_eq!(patch.lines().nth(2), Some("@@ -1,20000 +1,20000 @@"));
+        assert_eq!(patch.lines().count(), 3 + 40_000);
     }
 
     #[cfg(unix)]

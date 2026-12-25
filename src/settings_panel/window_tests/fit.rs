@@ -3,7 +3,7 @@ use super::keyboard::{focused, press};
 use super::*;
 use crate::settings::Language;
 use gpui_kit::component::ThemeMode;
-use gpui_kit::{point, Quad, ScaledPixels, ScrollDelta, ScrollWheelEvent, SharedString, TextRun};
+use gpui_kit::{point, Quad, ScaledPixels, ScrollDelta, ScrollEvent, SharedString, Size, TextRun};
 
 const LANGUAGES: [Language; 2] = [Language::English, Language::Norwegian];
 const SMALLEST: (Pixels, Pixels) = (px(680.), px(440.));
@@ -53,6 +53,7 @@ fn open(
     start(&settings, cx);
     let shown = Open::new(&root, cx).settings(None, cx);
     cx.simulate_window_resize(shown.0.window, size(SMALLEST.0, SMALLEST.1));
+    VisualTestContext::from_window(shown.0.window, cx).simulate_accessibility_activation();
     (folder, shown)
 }
 
@@ -103,6 +104,45 @@ impl Shown {
         .unwrap()
     }
 
+    /// The choice that has the keyboard, in a segmented control. The kit draws
+    /// its ring inside it as a shadow, which a test cannot see. This says where
+    /// the ring belongs and that nothing cuts it, not that it is drawn.
+    fn choice(&self, cx: &mut TestAppContext) -> Option<Border> {
+        let mut window = VisualTestContext::from_window(self.0.window, cx);
+        let tree = window.update(|window, _| window.debug_a11y_tree_json())?;
+        let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+        let node = &tree["nodes"][tree["gpui_focus"].as_str()?]["aria"];
+        if node["role"] != "Tab" {
+            return None;
+        }
+        let label = node["label"].as_str()?;
+        // The categories are tabs too, with a ring that a test can see.
+        if self.find(format!("category:{label}"), cx).is_some() {
+            return None;
+        }
+        let name = format!("choice:{label}");
+        let bounds = self.find(name.clone(), cx).expect(&name);
+        // What clips the control around it clips the choice. A quad is painted
+        // in parts.
+        let (scale, quads) = self.quads(cx);
+        let points = |bounds: Bounds<ScaledPixels>| bounds.map(|side| px(side.as_f32() / scale));
+        let around = quads
+            .iter()
+            .map(|quad| (points(quad.bounds), points(quad.content_mask.bounds)))
+            .filter(|(control, _)| bounds.is_contained_within(control));
+        let (_, clip) = around.reduce(|last, next| match next.0 == last.0 {
+            true => (last.0, last.1.union(&next.1)),
+            false if next.0.is_contained_within(&last.0) => next,
+            false => last,
+        })?;
+        Some(Border {
+            bounds,
+            visible: bounds.intersect(&clip),
+            sides: [px(2.); 4],
+            color: cx.read(|cx| cx.theme().ring),
+        })
+    }
+
     /// Every border that is drawn. A focus ring is one of them.
     fn borders(&self, cx: &mut TestAppContext) -> Vec<Border> {
         let (scale, quads) = self.quads(cx);
@@ -135,6 +175,7 @@ impl Shown {
         cx.simulate_keystrokes(self.0.window, "tab");
         let mut borders = self.borders(cx);
         borders.retain(|border| !before.contains(border));
+        borders.extend(self.choice(cx));
         borders
     }
 
@@ -148,6 +189,9 @@ impl Shown {
             let card = border.sides == [px(1.); 4] && border.bounds.size.height > px(90.);
             border.color == ring && !card || border.color.alpha(1.) == filled
         });
+        if borders.is_empty() {
+            borders.extend(self.choice(cx));
+        }
         assert_eq!(borders.len(), 1, "{title}: {borders:?}");
         assert!(borders[0].is_whole(), "{title}: {borders:?}");
         borders.remove(0)
@@ -373,22 +417,29 @@ fn preset_cards_are_whole_at_every_size(cx: &mut TestAppContext) {
 fn a_choice_stays_where_it_is_under_the_keyboard(cx: &mut TestAppContext) {
     let (_folder, shown) = open(Language::English, 13., cx);
     shown.page(Target::Category(Category::General), cx);
+    let vault = "This vault · Et hvelv med et ganske langt navn på veien ned til notatene";
+    let languages = [
+        "Navigation language · English",
+        "Navigation language · Norsk",
+    ];
     let choices =
-        ["This vault", "App defaults", "English", "Norsk"].map(|name| format!("choice:{name}"));
+        [vault, "App defaults", languages[0], languages[1]].map(|name| format!("choice:{name}"));
     let place = |cx: &mut TestAppContext| choices.clone().map(|name| shown.find(name, cx).unwrap());
     let before = place(cx);
     let mut reached = Vec::new();
-    shown.tab(cx);
+    cx.simulate_keystrokes(shown.0.window, "tab");
     while !shown.searching(cx) {
-        let drawn = shown.tab(cx);
-        assert_eq!(place(cx), before);
-        for ring in drawn {
-            if let Some(choice) = before.iter().position(|&bounds| bounds == ring.bounds) {
-                assert_eq!(ring.sides, [px(2.); 4]);
-                assert!(ring.is_whole(), "{ring:?}");
-                reached.push(choice);
-            }
+        // Tab goes to the choice that is made, and an arrow to the next one.
+        for _ in 0..2 {
+            let Some(ring) = shown.choice(cx) else {
+                break;
+            };
+            assert_eq!(place(cx), before);
+            assert!(ring.is_whole(), "{ring:?}");
+            reached.extend(before.iter().position(|&bounds| bounds == ring.bounds));
+            cx.simulate_keystrokes(shown.0.window, "right");
         }
+        cx.simulate_keystrokes(shown.0.window, "tab");
     }
     assert_eq!(reached, [0, 1, 2, 3]);
 }
@@ -609,7 +660,7 @@ fn only_the_keyboard_scrolls_a_page(cx: &mut TestAppContext) {
         assert!(keys < 40, "the page stays at its top");
     }
     let wheel = |by: f32, cx: &mut TestAppContext| {
-        VisualTestContext::from_window(window, cx).simulate_event(ScrollWheelEvent {
+        VisualTestContext::from_window(window, cx).simulate_event(ScrollEvent {
             position: point(px(500.), px(300.)),
             delta: ScrollDelta::Pixels(point(px(0.), px(by))),
             ..Default::default()
@@ -834,36 +885,92 @@ fn the_theme_editor_shows_its_colours_and_its_hint(cx: &mut TestAppContext) {
             shown.update(cx, |view, window, cx| view.navigate(Some(page), window, cx));
             frames(window, cx);
             press(window, "space", cx);
-            frames(window, cx);
-            // One line, above the buttons and the edge of the dialog.
-            let hint = shown.find("theme-hint".into(), cx).unwrap();
-            let rem = px(font);
-            assert!(hint.size.height < rem * 1.5, "{hint:?}");
-            assert!(hint.bottom() + rem * 2. <= px(424. - 17.), "{hint:?}");
-            // #DDDDDD is 69 points wide at 16, beside a sample and an arrow.
-            let field = |border: &Border| {
-                let bounds = border.bounds;
-                bounds.left() > hint.left() + px(20.)
-                    && bounds.right() < hint.center().x
-                    && bounds.size.height == rem * 1.5
-                    && bounds.top() > px(9. * font)
-            };
-            let mut fields = shown.borders(cx);
-            fields.retain(field);
-            assert!(fields.len() > 5, "{fields:?}");
-            // The name of a colour only gives way to it in the test's font.
-            let widest = fields.iter().map(|field| field.bounds.size.width).max();
-            assert!(widest >= Some(rem * (69. + 64.) / 16.), "{fields:?}");
+            // On Linux the shadow and the frame take 42 points of the height.
+            for height in [SMALLEST.1, SMALLEST.1 - px(42.)] {
+                cx.simulate_window_resize(window, size(SMALLEST.0, height));
+                frames(window, cx);
+                // One line, above the buttons and the edge of the dialog.
+                let hint = shown.find("theme-hint".into(), cx).unwrap();
+                let rem = px(font);
+                let edge = height - px(16. + 17.);
+                assert!(hint.size.height < rem * 1.5, "{hint:?}");
+                assert!(hint.bottom() + rem * 2. <= edge, "{hint:?}");
+                // #DDDDDD is 69 points wide at 16, beside a sample and an arrow.
+                let field = |border: &Border| {
+                    let bounds = border.bounds;
+                    bounds.left() > hint.left() + px(20.)
+                        && bounds.right() < hint.center().x
+                        && bounds.size.height == rem * 1.5
+                        && bounds.top() > px(9. * font)
+                };
+                let mut fields = shown.borders(cx);
+                fields.retain(field);
+                assert!(fields.len() > 4, "{fields:?}");
+                // The name of a colour only gives way to it in the test's font.
+                let widest = fields.iter().map(|field| field.bounds.size.width).max();
+                assert!(widest >= Some(rem * (69. + 64.) / 16.), "{fields:?}");
 
-            // Eight fields and buttons, seven choices and 21 colours, each in
-            // sight when the keyboard is on it.
-            cx.simulate_keystrokes(window, "tab");
-            let first = focused(window, cx);
-            for stop in 1..=36 {
-                shown.ring("Theme editor", cx);
+                // Eight fields and buttons, three segmented controls and 21
+                // colours, each in sight when the keyboard is on it.
                 cx.simulate_keystrokes(window, "tab");
-                assert_eq!(focused(window, cx) == first, stop == 36, "{stop}");
+                let first = focused(window, cx);
+                for stop in 1..=32 {
+                    let ring = shown.ring("Theme editor", cx);
+                    assert!(ring.bounds.bottom() <= edge, "{ring:?} at {height:?}");
+                    cx.simulate_keystrokes(window, "tab");
+                    assert_eq!(focused(window, cx) == first, stop == 32, "{stop}");
+                }
             }
         }
+    }
+}
+
+#[gpui_kit::test]
+fn the_colours_to_choose_from_stand_in_whole_lines(cx: &mut TestAppContext) {
+    for font in [13., LARGEST] {
+        let (_folder, shown) = open(Language::English, font, cx);
+        let window = shown.0.window;
+        cx.simulate_window_resize(window, size(px(1200.), px(1000.)));
+        let page = Target::Setting(Setting::Themes);
+        shown.update(cx, |view, window, cx| view.navigate(Some(page), window, cx));
+        frames(window, cx);
+        press(window, "space", cx);
+        frames(window, cx);
+        // The colours are squares of one size. The one the pointer is at shows
+        // again below them, with a line around it.
+        let samples = |cx: &mut TestAppContext| {
+            let (scale, quads) = shown.quads(cx);
+            let side = font * 1.25 * scale;
+            let lined = |quad: &Quad| quad.border_widths.top.as_f32() > 0.;
+            let last = |at: &Quad| {
+                let same = |quad: &Quad| lined(quad) && quad.bounds == at.bounds;
+                quads.iter().any(same)
+            };
+            let mut lines = std::collections::BTreeMap::new();
+            for quad in &quads {
+                let Size { width, height } = quad.bounds.size;
+                let square = width == height && (width.as_f32() - side).abs() <= 1.;
+                if square && !last(quad) {
+                    let top = quad.bounds.origin.y.as_f32() as u32;
+                    let line: &mut std::collections::BTreeSet<_> = lines.entry(top).or_default();
+                    line.insert(quad.bounds.origin.x.as_f32() as u32);
+                }
+            }
+            lines
+                .into_values()
+                .map(|line| line.len())
+                .collect::<Vec<_>>()
+        };
+        assert!(samples(cx).is_empty());
+        let field = (shown.borders(cx).into_iter())
+            .map(|border| border.bounds)
+            .find(|field| (field.size.width - px(font * 8.7)).abs() < px(1.))
+            .expect("a colour has a field");
+        VisualTestContext::from_window(window, cx)
+            .simulate_click(field.center(), Default::default());
+        frames(window, cx);
+        let lines = samples(cx);
+        assert!(lines.len() > 9, "{lines:?}");
+        assert!(lines.iter().all(|&line| line == lines[1]), "{lines:?}");
     }
 }

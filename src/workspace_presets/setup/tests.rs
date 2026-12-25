@@ -218,19 +218,14 @@ fn theme_references_require_both_modes_and_fonts_and_undo_only_when_applied() {
     assert_eq!(draft.before_apply(&settings).themes, None);
     let refs = parsed.themes.unwrap();
     assert_eq!(refs.missing(&[], &[], Language::English).len(), 2);
-    let installed = vec![
-        Rc::new(ThemeConfig {
-            name: "Ink Night".into(),
-            mode: ThemeMode::Dark,
-            font_family: Some("Rare Sans".into()),
-            ..Default::default()
-        }),
-        Rc::new(ThemeConfig {
-            name: "Ink Day".into(),
-            mode: ThemeMode::Light,
-            ..Default::default()
-        }),
-    ];
+    let mut night = ThemeConfig::default();
+    night.name = "Ink Night".into();
+    night.mode = ThemeMode::Dark;
+    night.font_family = Some("Rare Sans".into());
+    let mut day = ThemeConfig::default();
+    day.name = "Ink Day".into();
+    day.mode = ThemeMode::Light;
+    let installed = vec![Rc::new(night), Rc::new(day)];
     let missing = refs.missing(&installed, &[], Language::Norwegian);
     assert_eq!(missing, ["Mangler skrift · Rare Sans"]);
     assert!(refs

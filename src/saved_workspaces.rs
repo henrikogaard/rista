@@ -106,6 +106,9 @@ fn saved_layout(session: &WindowSession) -> Snapshot {
 
 /// How many starts a saved tab waits for its file.
 const STARTS_TO_WAIT: u8 = 10;
+/// Kept in place of the starts while the vault of the tab can't be opened.
+/// Whether the file is missing is not known, so nothing has been said of it.
+const VAULT_AWAY: u8 = u8::MAX;
 
 /// Saved tabs whose files were not there when their window opened. The disk is
 /// not connected, a sync service has not brought them yet, or they are gone.
@@ -246,13 +249,15 @@ impl Workspace {
                 .keyboard_stop(),
         );
         if names.is_empty() {
+            let none = self.tr("No saved layouts yet", "Ingen lagrede oppsett ennå");
             return page.child(
                 div()
                     .id("no-saved-layouts")
-                    .role(Role::Status)
+                    .role(Role::Label)
+                    .aria_value(none)
                     .text_caption()
                     .text_color(muted)
-                    .child(self.tr("No saved layouts yet", "Ingen lagrede oppsett ennå")),
+                    .child(none),
             );
         }
         for (ix, name) in names.into_iter().enumerate() {
@@ -351,15 +356,15 @@ impl Workspace {
             dialog
                 .question(
                     title.clone(),
+                    language.text(
+                        "Only the saved layout is removed. Your notes and open windows are unchanged.",
+                        "Bare det lagrede oppsettet fjernes. Notater og åpne vinduer beholdes.",
+                    ),
                     language.text("Delete layout", "Slett oppsettet"),
                     crate::theme::destructive_action(cx),
                     language,
                     cx,
                 )
-                .description(language.text(
-                    "Only the saved layout is removed. Your notes and open windows are unchanged.",
-                    "Bare det lagrede oppsettet fjernes. Notater og åpne vinduer beholdes.",
-                ))
                 .on_ok({
                     let view = view.clone();
                     let name = name.clone();
@@ -412,8 +417,9 @@ impl Workspace {
         if !self.write_open_cells(window, cx) {
             return;
         }
-        if self.save_all(cx).is_err() {
+        if let Err(unsaved) = self.save_all(cx) {
             self.note_unsaved(
+                &unsaved,
                 self.tr(
                     "Could not save before switching layouts. Your changes are still open.",
                     "Kunne ikke lagre før bytte av oppsett. Endringene dine er fortsatt åpne.",
@@ -528,7 +534,7 @@ impl Workspace {
 
     /// Opens the tabs of a saved window whose files are there. The others wait
     /// for the next `start`, or for their vault. A message comes the first time
-    /// one is missing.
+    /// one is missing. That a vault could not be opened has been said by then.
     pub(super) fn restore_tabs(
         &mut self,
         session: &WindowSession,
@@ -539,6 +545,8 @@ impl Workspace {
         let mut saved = saved_layout(session);
         let mut there = Vec::new();
         let mut newly_missing = false;
+        let no_vault = self.vault.read(cx).root.is_none();
+        let away = session.last_vault.as_ref().filter(|_| no_vault);
         for (token, path) in &mut saved.paths {
             let found = path.canonicalize().ok();
             // One that is not downloaded yet is not there either.
@@ -548,11 +556,18 @@ impl Workspace {
                 *path = file;
                 continue;
             }
-            let first = !saved.waited.contains_key(token);
-            *saved.waited.entry(*token).or_default() += u8::from(start);
-            newly_missing |= first && !self.pending_download(path, cx);
+            if away.is_some_and(|vault| path.starts_with(vault)) {
+                saved.waited.entry(*token).or_insert(VAULT_AWAY);
+                continue;
+            }
+            let waited = saved.waited.get(token).copied();
+            let waited = waited.filter(|starts| *starts != VAULT_AWAY);
+            newly_missing |= waited.is_none() && !self.pending_download(path, cx);
+            let starts = waited.unwrap_or_default() + u8::from(start);
+            saved.waited.insert(*token, starts);
         }
-        saved.waited.retain(|_, starts| *starts < STARTS_TO_WAIT);
+        let waits = |starts: u8| starts < STARTS_TO_WAIT || starts == VAULT_AWAY;
+        saved.waited.retain(|_, starts| waits(*starts));
         self.restoring_session = true;
         for path in there {
             self.open_document_new_tab(path, window, cx);
@@ -574,13 +589,55 @@ impl Workspace {
         });
         self.persist_tabs(cx);
         if newly_missing {
-            self.note_problem(
-                self.tr(
-                    "A saved editor tab could not be restored because its file is missing.",
-                    "En lagret redigeringsfane kunne ikke gjenopprettes fordi filen mangler.",
-                ),
-                cx,
+            let message = self.tr(
+                "A saved editor tab could not be restored because its file is missing.",
+                "En lagret redigeringsfane kunne ikke gjenopprettes fordi filen mangler.",
             );
+            self.note_problem_too(message, cx);
+        }
+    }
+
+    /// The tabs that waited for the vault that is opened now, at `root`. It can
+    /// have been moved: a folder with all their files is that vault. Any other
+    /// lets them go, and the error says so. One that was open already lets them
+    /// go as well.
+    pub(super) fn take_waiting_tabs(
+        &mut self,
+        root: &Path,
+    ) -> Result<Option<WindowSession>, String> {
+        let waited = self.waiting_tabs.take().is_some_and(|tabs| tabs.vault_away);
+        let mut session = WindowSession::from_settings(0, &self.settings);
+        let Some(old) = session.last_vault.clone().filter(|_| waited) else {
+            return Ok(None);
+        };
+        let paths = session.editor_session.iter_mut();
+        let paths = paths.flat_map(|layout| layout.paths.values_mut());
+        let (mut tabs, mut there) = (0, 0);
+        for path in paths.filter(|path| path.starts_with(&old)) {
+            crate::explorer::repoint_path(path, &old, root);
+            tabs += 1;
+            there += usize::from(path.exists());
+        }
+        if let Some(page) = &mut session.active_folder {
+            crate::explorer::repoint_path(page, &old, root);
+        }
+        match tabs {
+            _ if old == root => Ok(Some(session)),
+            0 => Ok(None),
+            _ if there == tabs => Ok(Some(session)),
+            _ => {
+                let old = crate::dialogs::shown_path(&old, None);
+                Err(self.settings.language.pick(
+                    format!(
+                        "The saved tabs from {old} are closed. \
+                         Some of their files are not in this folder."
+                    ),
+                    format!(
+                        "De lagrede fanene fra {old} er lukket. \
+                         Noen av filene deres finnes ikke i denne mappen."
+                    ),
+                ))
+            }
         }
     }
 

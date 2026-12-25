@@ -47,7 +47,9 @@ recovery material or readable backup, encrypted data may be permanently lost.
 Start with `Trip.md` linking to `Photos/Ålesund.jpg`. Two devices edit the
 note offline. One renames the image and updates its link. Reconnect in either
 order and interrupt the attachment transfer. This walkthrough reviews the
-desktop design at `ae8c778`. Live provider and device checks remain open.
+desktop design at `ae8c778`. Since then a shared folder has been tried with
+[Syncthing between two Macs](external-file-recovery.md#syncthing). Other live
+provider and device checks remain open.
 
 | Event | Ordinary folder | Client-side encryption | Proposed service |
 | --- | --- | --- | --- |

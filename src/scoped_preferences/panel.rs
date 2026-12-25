@@ -10,6 +10,7 @@ use crate::windows::{save_preferences, workspace_window, WindowManager};
 use crate::workspace_design::TypeScale as _;
 use gpui_kit::base::StyledExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::live_region::LiveRegion;
 use gpui_kit::component::{
     h_flex, v_flex, ActiveTheme, Disableable, Icon, IconName, Selectable, Sizable,
 };
@@ -444,13 +445,7 @@ impl Panel {
                     format!("Open {note} again to save its classes."),
                     format!("Åpne {note} igjen for å lagre klassene."),
                 );
-                section.child(
-                    div()
-                        .id("note-closed")
-                        .role(Role::Status)
-                        .aria_label(text.clone())
-                        .child(text),
-                )
+                section.child(LiveRegion::new("note-closed", text))
             })
     }
 }
@@ -740,10 +735,11 @@ impl Render for Panel {
                                     };
                                     reset(&mut app, target, key);
                                     if save_preferences(app, cx).is_err() {
-                                        this.error = Some(language.text(
+                                        let why = language.text(
                                             "Could not save preferences.",
                                             "Kunne ikke lagre innstillingene.",
-                                        ));
+                                        );
+                                        this.error = crate::dialogs::refused(why, cx);
                                     }
                                     cx.notify();
                                 })),
@@ -771,7 +767,7 @@ impl Render for Panel {
             }
         }
         if let Some(error) = self.error {
-            view = view.child(div().text_color(cx.theme().danger).child(error));
+            view = view.child(crate::dialogs::refusal("preferences-problem", error, cx));
         }
         let section = || {
             v_flex()
@@ -802,15 +798,11 @@ impl Render for Panel {
                             .keyboard_stop()
                     }))
                     .children(message.map(|message| {
-                        let text = message.text(language);
-                        div()
-                            .id("note-style-message")
-                            .role(Role::Status)
-                            .aria_label(text.clone())
-                            .when(!matches!(message, NoteMessage::Saved(_)), |line| {
-                                line.text_color(cx.theme().danger)
-                            })
-                            .child(text)
+                        let line = LiveRegion::new("note-style-message", message.text(language));
+                        match message {
+                            NoteMessage::Saved(_) => line,
+                            _ => line.assertive().text_color(cx.theme().danger),
+                        }
                     })),
             );
         }

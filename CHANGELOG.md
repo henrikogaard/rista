@@ -1,5 +1,72 @@
 # Changelog
 
+## Unreleased
+
+- A screen reader is told much more on every system. It gets the text you write, the insertion point and the names of text fields, and in Preview the whole note from the top down, with its properties, lists, tables, callouts, formulas and pictures. A question has the keyboard when it opens and says its title and text, and a form says its title. Most forms begin in their first field or on their first choice. Messages, the number of matches and that nothing matches are said once, when they turn up, and why something was refused each time. A date form says which day it reads. A page that has the keyboard, such as the graph, says its name. What can be folded says whether it is. The choices in Settings say which setting they belong to, a table cell says its heading and row, menus and the file list have names, and headings in Live are headings. It is told which row the arrows choose in menus, quick open, commands, search, the theme gallery, lists of values, the lists that come up while you write, the values of a database cell and the list of attachments. This was tried with Narrator on Windows 11, by reading what it said from its log. In Live, its scan mode stops at the first properties, callout or table, so read such a note in Preview. VoiceOver and Orca have not been tried with this version. [What is told and what is left](docs/accessibility.md#what-a-screen-reader-is-told).
+- Tables, boards, cards and lists in a `.base` file can be used with the keyboard and read by a screen reader. A view is one stop for Tab. The arrows go between headings, groups, cells, cards and **New**, and Return does what a click does. In a `.base` file they go on from what you click. The views have tabs that **←** and **→** go along.
+- Fixed: a table grouped by a list, such as tags, could show the same group in several places. The name of a group also stays in sight when a wide table is scrolled sideways.
+- In Live you can write in a note you just opened without clicking in it first. A letter goes in at the start of the first line. Return, **↓** and **↑** open the first or the last line. After Escape you go on where you were.
+- Fixed: in Live, **↑** and **↓** stopped at the edge of a paragraph. They go on to the next one, in the same column.
+- **←**, **→**, Home and End go between the tabs of open notes, and Return opens the one they are at.
+- Escape closes a message about a problem when nothing else is open. A message that holds text that was not saved stays.
+- F6 goes to the open note in the file list, or to the folder it is in when that is folded. Before, it went to the first or the last chosen row.
+- The form for a date property opens with the keyboard on the date, and its calendar starts the week on Monday.
+- Fixed: in lists such as **Recent vaults**, **Insert template** and **Page history**, Return on a row closed the list without choosing it.
+- Fixed: a title or a file name that can't be used, such as one that is taken, was dropped. After Return the field stays open, so you can correct it.
+- Fixed: a title or a file name you had not finished was used as soon as you went to another app.
+- Fixed: a title or a file name you were still writing was lost when you quit or closed the window. The file gets the new name first. If the name can't be used, the window stays open and a message says why.
+- Fixed: a file whose name ends in a space, such as `Boat .md`, lost the space when you clicked its title, or renamed it in the file list, and then clicked elsewhere without typing.
+- Fixed: the message that a title or a file name was refused came back after the next name had been accepted.
+- Fixed: after you gave a file in the list a new name, no row was chosen, so F2 did nothing and the arrows started at the top. The same happened when a file came or went, and an open folder was folded when it got a new name.
+- Fixed: when you opened a note from the file manager, with `rista open` or with a link while quick open or the command palette was up, the list stayed without the keyboard and Escape did nothing. The list closes. Any other dialog keeps the keyboard and what you have written, and **Add property** adds to the note you opened it for.
+- Fixed: choosing the vault that is already open, under **Recent vaults**, with **Open vault…** or by opening its folder, closed every tab and stopped the terminals. Everything stays as it is.
+- Fixed: after you changed a shortcut in Settings, the keyboard went to the search field. It stays at that shortcut.
+- Fixed: the command palette opened where it was last scrolled. It starts at the top.
+- Fixed: in Live, the keyboard left the button that folds a heading or a list item, and the number that shows it again.
+- Fixed: in Live, the title, **+ Add property** and the first line of an empty note moved the text when Tab reached them, and so did a click on the title. A click on a title of more than one line still does.
+- Fixed: in Live, a click in a database in a note could also open the database as text. It does only what you clicked.
+- Fixed: with a screen reader, **Edit line** on a database or a link in Live could open another note. It opens the text of that line.
+- Fixed: a link with another text in a table, `[[Note\|text]]`, was shown as `[text](wiki:Note)` and could not be opened. It is a link with that text.
+- Fixed: in Source, the numbers of a list were as pale as the marks on the lines you are not in. They have the colour of the text.
+- Fixed: the box behind inline code was a thin line in some fonts on Linux. It covers the letters.
+- Fixed: in larger text the hint in the search field of a database was cut off, and so was the button that lists the open notes. In a low window the foot of the lists for notes and commands was cut off.
+- Fixed: the numbers and words beside the small icons in the toolbars and the status bar were larger than the rest of their row.
+- A row of choices in Settings, the theme editor and the graph is one stop for Tab. **←** and **→** go between the choices, and Space chooses. Before, each choice was a stop.
+- Tab goes to links to the web in Preview and on the cards of a canvas, and Return opens them. Links to notes and tags still need the pointer.
+- The ring that shows what has the keyboard appears when you use the keyboard, and not after a click on a button.
+- The insertion point and Backspace take an emoji, or a letter with several accents, as one character.
+- After a double or triple click, dragging selects whole words or lines. A double click beside the text selects the last word.
+- On a Mac, **↑** on the first line of a text goes to its start, and **↓** on the last line to its end.
+- Several lines pasted into a field with one line get a space between them. Before, they ran together.
+- An accent or a sign that is still being composed is kept when you leave the field.
+- Linux and Windows: **Shift+Delete** cuts. Before, it deleted.
+- In Preview, highlighted text is black or white, whichever is easier to read on its colour. `<sup>`, `<sub>`, `<kbd>` and more HTML in a line are drawn, and several spaces in a row show as one.
+- A note that the Markdown parser stops at shows as plain text in Preview. Before, Preview said that it couldn't show it.
+- In Source, the lines that mark an indent go on through blank lines, and the one you are in stands out. A folded section also hides its last line.
+- Mac: scrolling bounces at the ends of a page or a list.
+- Linux: the window buttons follow the order and the side the desktop has chosen.
+- A long name in a menu ends with dots, a long menu opens at the chosen row, and long tooltips take more lines.
+- In a theme of your own, the colour in `selection.background` is used at full strength. Give it some transparency if selected text gets hard to read.
+- Fixed on Linux: in a low Settings window with large text, and in the smallest one also at the normal size, the buttons at the bottom of the theme editor were cut off or out of sight. Now the list of colours gets shorter.
+- Fixed on Mac: the question about checking for updates automatically opened behind Rísta's own window, so it was easy to miss. **Check for Updates…** in the menu always worked.
+- In the lists for notes and commands, the first line of a note stands beside its name, so more notes fit.
+- Fixed: a card let go beside the columns of a board opened its note. It opens only when you let it go in another pane.
+- Fixed: the label that follows the pointer while you drag had dark text on a dark ground.
+- Fixed: a right-click in the text of a canvas card opened the board's menu. It has **Cut**, **Copy**, **Paste** and **Select all**, and so has Live, where the menu had two rows for program code.
+- Fixed: in Source, the `]]` of a link in the properties was invisible on the lines you are not in.
+- Fixed: in a narrow sidebar, the calendar's button for today's note fell outside the panel. The name of the month is shortened instead.
+- Fixed: in larger text, the choices for the graph's colours stuck out of their panel, and the hint in the filter on the Tasks page was cut off in Norwegian.
+- When Rísta can't save before you quit, close the window, or switch or close the vault, the message names what is not saved. It stays until all of it is saved.
+- Fixed: when the vault's folder was missing at start, Rísta said that the file of a saved tab was missing. It names the folder and says what to do. The tabs come back when the folder does, however many starts that takes. Before, they were let go after ten. They also come along when you open the folder in its new place. If another vault is opened instead, Rísta says that the tabs are closed.
+- **Compare changes**, **Page history** and the agent's changes show only the lines that differ. Before, every line between two changes was shown as removed and added. With more than about 2,800 removed and added lines, everything from the first change to the last is still shown.
+- Fixed: **⌘+** and **⌘−** on a board moved the cards you were looking at out of view. The middle of the board's pane now stays where it is. A pinch still zooms around the pointer.
+- Fixed: on a board that was zoomed out, the labels of the edges covered the borders and the first letters of the cards. A label with no room between its two cards is left out until you zoom in. At 400%, the closest zoom, every label shows. The label of a selected edge stays.
+- Fixed: when two computers shared a vault with its hidden `.rista` folder and both deleted files while apart, some were missing from **Deleted files**. Every file in the trash is listed and can be restored. One whose folder is not known goes to the top of the vault.
+- Fixed: **Page history** left out a version when two computers had saved the note in the same second.
+- Fixed: `rista append` and `rista:` links could not write to an open note that another program had changed while Rísta was minimised or covered, and said that it had unsaved edits. The note is read again first. If it does have unsaved edits, the message says that it also changed on disk.
+- When Rísta was stopped in the middle of a save, the note has its older text at the next start. A message now says that a newer draft was kept, and opens **Page history**, where it is.
+- A save that was cut off left a hidden file beside the note. When you open a vault, Rísta removes such files that are more than a day old.
+
 ## v0.8.0 — 2026-12-24
 
 ### Your text is safe

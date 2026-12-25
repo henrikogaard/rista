@@ -362,10 +362,7 @@ struct PlanForm {
 impl PlanForm {
     fn validate(&mut self, cx: &mut Context<Self>) -> Option<Plan> {
         let Some(due) = self.due.read(cx).resolve(cx) else {
-            self.error = Some(self.language.text(
-                "Click a day, or write a date such as next friday.",
-                "Klikk på en dag, eller skriv en dato, for eksempel neste fredag.",
-            ));
+            self.error = crate::dialogs::refused(DateField::wanted(self.language), cx);
             cx.notify();
             return None;
         };
@@ -374,10 +371,13 @@ impl PlanForm {
             None
         } else {
             let Some(time) = task_plan::parse_time(time.trim()) else {
-                self.error = Some(self.language.text(
-                    "Use a 24-hour time (HH:MM).",
-                    "Bruk 24-timers format (TT:MM).",
-                ));
+                self.error = crate::dialogs::refused(
+                    self.language.text(
+                        "Use a 24-hour time (HH:MM).",
+                        "Bruk 24-timers format (TT:MM).",
+                    ),
+                    cx,
+                );
                 cx.notify();
                 return None;
             };
@@ -506,15 +506,7 @@ impl Render for PlanForm {
                     ),
             )
             .when_some(self.error, |form, error| {
-                form.child(
-                    div()
-                        .id("plan-error")
-                        .role(Role::Alert)
-                        .aria_label(error)
-                        .text_size(ui.label)
-                        .text_color(cx.theme().danger)
-                        .child(error),
-                )
+                form.child(crate::dialogs::refusal("plan-error", error, cx))
             })
     }
 }
@@ -696,7 +688,7 @@ impl Agenda {
 }
 
 impl Render for Agenda {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         const PAGE: usize = 50;
         if let Some(workspace) = self.workspace.upgrade() {
             self.language = workspace.read(cx).settings.language;
@@ -875,6 +867,14 @@ impl Render for Agenda {
             0 => String::new(),
             count => format!("{count} {}", lang.text("open", "åpne")),
         };
+        // Wider when larger text needs it for the hint, and no wider: it has the
+        // choices beside it.
+        let hint = search_label(lang);
+        let run = window.text_style().to_run(hint.len());
+        let rem = window.rem_size();
+        let line = (window.text_system()).shape_line(hint.into(), rem * 0.875, &[run], None);
+        // A border and 10 px at both ends, the icon and a gap.
+        let field = px(280.).max(line.width + rem * 1.375 + px(22.));
         let column = ui
             .list_column()
             .child(ui.page_title(
@@ -918,23 +918,31 @@ impl Render for Agenda {
                     ))
                     .child(div().flex_1())
                     .child(
-                        div().w(px(280.)).max_w_full().child(
-                            Input::new(&self.query)
-                                .small()
-                                .cleanable(true)
-                                .prefix(
-                                    Icon::new(assets::IconName::Search)
-                                        .size_3p5()
-                                        .text_color(muted),
-                                )
-                                .aria_label(search_label(lang)),
-                        ),
+                        div()
+                            .debug_selector(|| "agenda-search".into())
+                            .w(field)
+                            .max_w_full()
+                            .child(
+                                Input::new(&self.query)
+                                    .small()
+                                    .cleanable(true)
+                                    .prefix(
+                                        Icon::new(assets::IconName::Search)
+                                            .size_3p5()
+                                            .text_color(muted),
+                                    )
+                                    .aria_label(hint),
+                            ),
                     ),
             )
             .when(total > 0, |column| column.child(rows))
             .children(empty)
             .children(pages);
         v_flex()
+            .id("agenda")
+            // It has the keyboard until Tab, and tells where that is.
+            .role(Role::Group)
+            .aria_label(lang.text("Tasks", "Oppgaver"))
             .size_full()
             .tab_group()
             .track_focus(&self.focus)

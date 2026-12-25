@@ -1,8 +1,44 @@
-//! Right-click menu for the source editor. GPUI builds it while the editor
-//! entity is leased, so it takes plain values and never reads an entity.
+//! Right-click menus where a note is written. The kit's own menu has rows for
+//! code, which mean nothing in a note, and no Norwegian names.
 use super::*;
 use crate::document::{SourceMenuContext, SpellMenuContext};
+use gpui_kit::component::input::EditorState;
 use gpui_kit::component::native_menu::NativeMenu;
+
+type Row = (&'static str, bool, Box<dyn Action>);
+
+/// What every text can do. Each row says whether it is dimmed.
+fn text_rows(selected: bool, editable: bool, language: Language) -> [Row; 4] {
+    let tr = |english, norwegian| language.text(english, norwegian);
+    [
+        (
+            tr("Cut", "Klipp ut"),
+            !(selected && editable),
+            Box::new(input::Cut),
+        ),
+        (tr("Copy", "Kopier"), !selected, Box::new(input::Copy)),
+        (tr("Paste", "Lim inn"), !editable, Box::new(input::Paste)),
+        (
+            tr("Select all", "Merk alt"),
+            false,
+            Box::new(input::SelectAll),
+        ),
+    ]
+}
+
+fn with_rows(menu: NativeMenu, rows: [Row; 4]) -> NativeMenu {
+    rows.into_iter()
+        .fold(menu, |menu, (label, dimmed, action)| {
+            menu.menu_with_disabled(label, dimmed, action)
+        })
+}
+
+/// The menu of a paragraph in Live and of the text on a card.
+pub(crate) fn text(menu: NativeMenu, editor: &EditorState, language: Language) -> NativeMenu {
+    let can = editor.context_menu_capabilities();
+    let editable = !can.is_disabled() && !can.is_readonly();
+    with_rows(menu, text_rows(can.is_copyable(), editable, language))
+}
 
 pub(super) fn build(
     menu: NativeMenu,
@@ -31,11 +67,7 @@ pub(super) fn build(
             tr("No colour", "Ingen farge"),
             Box::new(SetHighlightColor { emoji: "" }),
         );
-    menu = menu
-        .menu(tr("Cut", "Klipp ut"), Box::new(input::Cut))
-        .menu(tr("Copy", "Kopier"), Box::new(input::Copy))
-        .menu(tr("Paste", "Lim inn"), Box::new(input::Paste))
-        .menu(tr("Select all", "Merk alt"), Box::new(input::SelectAll))
+    menu = with_rows(menu, text_rows(true, true, language))
         .separator()
         .menu(tr("Italic", "Kursiv"), Box::new(ToggleItalic))
         .submenu(tr("Highlight colour", "Uthevingsfarge"), colors)
@@ -152,8 +184,39 @@ fn color_name(english: &'static str, language: Language) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::color_name;
+    use super::{color_name, text_rows};
     use crate::{preview::HIGHLIGHT_COLORS, settings::Language};
+
+    #[test]
+    fn the_menu_of_a_text_has_its_own_names_and_nothing_for_code() {
+        let shown = |selected, editable, language| {
+            text_rows(selected, editable, language).map(|(label, dimmed, action)| {
+                let name = action.name().rsplit("::").next().unwrap();
+                (label, name.to_owned(), dimmed)
+            })
+        };
+        let named = |rows: [(&'static str, String, bool); 4]| rows.map(|(label, ..)| label);
+        assert_eq!(
+            named(shown(true, true, Language::English)),
+            ["Cut", "Copy", "Paste", "Select all"]
+        );
+        assert_eq!(
+            named(shown(true, true, Language::Norwegian)),
+            ["Klipp ut", "Kopier", "Lim inn", "Merk alt"]
+        );
+        for (selected, editable, dimmed) in [
+            (true, true, [false; 4]),
+            (false, true, [true, true, false, false]),
+            (true, false, [true, false, true, false]),
+        ] {
+            let rows = shown(selected, editable, Language::English);
+            assert_eq!(rows.clone().map(|(_, _, dimmed)| dimmed), dimmed);
+            assert_eq!(
+                rows.map(|(_, action, _)| action),
+                ["Cut", "Copy", "Paste", "SelectAll"]
+            );
+        }
+    }
 
     #[test]
     fn every_highlight_color_has_a_norwegian_name() {

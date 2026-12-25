@@ -1,6 +1,7 @@
 //! Shared result rows and ways to move between the command palette,
 //! the file switcher and full-text search.
 use super::*;
+use crate::accessibility::{arrows_came_to, back_to_field, ArrowsExt as _, Settled};
 use crate::hotkeys;
 
 pub(crate) struct TabTitle {
@@ -153,65 +154,117 @@ pub(super) fn path_item(path: &Path, root: Option<&Path>) -> CommandItem {
         .child(move |_, cx| {
             let snippet =
                 preview.get_or_init(|| (!is_dir).then(|| note_preview_snippet(&path)).flatten());
-            let theme = cx.theme();
-            v_flex()
-                .id("path-result")
-                .role(Role::Label)
-                .aria_value(match snippet {
-                    Some(text) => format!("{label} · {text}"),
-                    None => label.clone(),
-                })
-                .w_full()
-                .min_w_0()
-                .gap_0p5()
+            let muted = cx.theme().muted_foreground;
+            let line = h_flex()
+                .child(Icon::new(icon).size_3p5().flex_shrink_0().text_color(muted))
+                .child(div().min_w_0().text_label().truncate().child(title.clone()))
                 .child(
-                    h_flex()
-                        .w_full()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            Icon::new(icon)
-                                .size_3p5()
-                                .flex_shrink_0()
-                                .text_color(theme.muted_foreground),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_label()
-                                .truncate()
-                                .child(title.clone()),
-                        )
-                        .when_some(folder.clone(), |row, folder| {
-                            row.child(
-                                div()
-                                    .max_w(relative(0.5))
-                                    .text_caption()
-                                    .truncate()
-                                    .text_color(theme.muted_foreground)
-                                    .child(folder),
-                            )
-                        }),
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_caption()
+                        .truncate()
+                        .text_color(muted)
+                        .children(snippet.clone()),
                 )
-                .when_some(snippet.clone(), |col, snippet| {
-                    col.child(
+                .when_some(folder.clone(), |row, folder| {
+                    row.child(
                         div()
-                            .pl(px(22.))
+                            .max_w(relative(0.5))
+                            .min_w_0()
                             .text_caption()
                             .truncate()
-                            .text_color(theme.muted_foreground)
-                            .child(snippet),
+                            .text_color(muted)
+                            .child(folder),
                     )
-                })
+                });
+            one_line("path-result", &label, snippet.clone(), line)
         })
 }
 
-/// A picker draws its own frame, so the dialog around it adds none.
+/// What a row of a picker shows. The list takes every row to be as high as
+/// one line of its text until the row is in sight, and one of another height
+/// moves the others and is measured again and again. So `line` lies over such
+/// a line and changes no height. The item has given the row its `name`, so only
+/// what stands `beside` that is said here.
+pub(super) fn one_line(
+    id: &'static str,
+    name: &str,
+    beside: Option<String>,
+    line: Div,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .debug_selector(|| format!("row:{name}"))
+        .when_some(beside, |row, text| row.role(Role::Label).aria_value(text))
+        .relative()
+        .w_full()
+        .child("\u{a0}")
+        .child(line.absolute().inset_0().items_center().gap_2())
+}
+
+/// A picker draws its own frame, so the dialog around it adds none. The kit
+/// names a dialog only after a title it draws, and a picker shows none.
 pub(super) fn picker_dialog(
     dialog: gpui_kit::component::dialog::Dialog,
+    name: impl Into<SharedString>,
+    picker: impl IntoElement,
 ) -> gpui_kit::component::dialog::Dialog {
-    dialog.w(px(600.)).close_button(false).p_0().border_0()
+    let picker = div()
+        .id("picker")
+        .role(Role::Dialog)
+        .aria_label(name)
+        .w_full()
+        .child(picker);
+    (dialog.w(px(600.)).close_button(false).p_0().border_0()).child(picker)
+}
+
+/// What a picker shows when nothing matches.
+pub(super) fn no_match(words: &'static str, cx: &App) -> Div {
+    div()
+        .w_full()
+        .px_3()
+        .py_4()
+        .text_label()
+        .text_color(cx.theme().muted_foreground)
+        .child(words)
+        .child(Settled::new("picker-empty", words))
+}
+
+/// The list of a picker is `most` high at most. In a low window it gets what
+/// the field above it, the foot below it and the margins of the dialog leave.
+/// The foot takes the lines it needs: `Ctrl+Shift+F` is longer than `⇧⌘F`.
+pub(super) fn fit(command: Command, most: Pixels, window: &Window) -> Command {
+    let room = crate::workspace_design::content_bounds(window).size.height - px(32.);
+    let mut command = command.max_h(most);
+    command.style().max_size.height = Some(room.max(px(0.)).into());
+    command
+}
+
+/// The list of a picker, where a screen reader hears the row the arrows came to.
+pub(super) fn heard(state: &Entity<CommandState>, command: Command) -> Div {
+    let state = state.clone();
+    let arrows_at = Rc::new(Cell::new(None));
+    let chosen_by_arrows = arrows_at.clone();
+    // The pointer chooses the row it comes over, also under somebody who types.
+    let command = command.on_select(move |row, window, cx| {
+        if chosen_by_arrows.get() != Some(row) {
+            back_to_field(window, cx);
+        }
+    });
+    let host = div().w_full().child(command);
+    host.after_arrows(move |window, cx| {
+        arrows_at.set(state.read(cx).selected_index());
+        if let Some(row) = arrows_at.get() {
+            let row = [
+                "command-list-container".into(),
+                "command-scroll-bounce".into(),
+                "command-list".into(),
+                row.into(),
+            ];
+            arrows_came_to("command", row, window, cx);
+        }
+    })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -242,20 +295,16 @@ impl Picker {
         let switch_state = state.clone();
         let search_view = workspace.clone();
         let search_state = state.clone();
-        let host =
-            div()
-                .w_full()
-                .child(command)
-                .on_action(move |_: &OpenProjectSearch, window, cx| {
-                    let query = search_state.read(cx).query(cx);
-                    window.close_dialog(cx);
-                    search::open_project_search_for(
-                        search_view.clone(),
-                        Some(content_query(&query)),
-                        window,
-                        cx,
-                    );
-                });
+        let host = heard(state, command).on_action(move |_: &OpenProjectSearch, window, cx| {
+            let query = search_state.read(cx).query(cx);
+            window.close_dialog(cx);
+            search::open_project_search_for(
+                search_view.clone(),
+                Some(content_query(&query)),
+                window,
+                cx,
+            );
+        });
         match self {
             Self::Files => host.on_action(move |_: &OpenCommandPalette, window, cx| {
                 let query = switch_state.read(cx).query(cx);
@@ -298,6 +347,7 @@ impl Picker {
         };
         let search_view = workspace.clone();
         h_flex()
+            .debug_selector(|| "picker-foot".into())
             .w_full()
             .items_center()
             .flex_wrap()

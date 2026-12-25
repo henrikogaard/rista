@@ -4,6 +4,7 @@ use crate::extensions::{self, Agent};
 use gpui_kit::assets;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{self, Textarea, TextareaState};
+use gpui_kit::component::live_region::LiveRegion;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Icon, Sizable};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -660,19 +661,19 @@ impl AgentPanel {
                         Language::English => format!("Start {name}?"),
                         Language::Norwegian => format!("Starte {name}?"),
                     },
+                    format!(
+                        "{} {}",
+                        language.text(
+                            "It can read and change files and use the network, just like you can.",
+                            "Den kan lese og endre filer og bruke nettverket, akkurat som deg.",
+                        ),
+                        review_notice(language)
+                    ),
                     language.text("Start agent", "Start agenten"),
                     ButtonVariant::Primary,
                     language,
                     cx,
                 )
-                .description(format!(
-                    "{} {}",
-                    language.text(
-                        "It can read and change files and use the network, just like you can.",
-                        "Den kan lese og endre filer og bruke nettverket, akkurat som deg.",
-                    ),
-                    review_notice(language)
-                ))
                 .child(crate::dialogs::facts(
                     [
                         (language.text("Command", "Kommando"), command.clone()),
@@ -2004,7 +2005,6 @@ impl Render for AgentPanel {
                                     .xsmall()
                                     .w_full()
                                     .justify_start()
-                                    .accessibility_label(choice.name.clone())
                                     .tooltip(choice.name.clone())
                                     .child(div().min_w_0().truncate().child(choice.name.clone()))
                                     .disabled(!can_select_model)
@@ -2052,6 +2052,9 @@ impl Render for AgentPanel {
         });
 
         let panel = v_flex()
+            .id("agent")
+            .role(Role::Group)
+            .aria_label("Agent")
             .size_full()
             .min_h(px(220.))
             .bg(theme.group_box)
@@ -2122,12 +2125,9 @@ impl Render for AgentPanel {
                         self.status != AgentStatus::Idle && !show_working,
                         |header| {
                             header.child(
-                                div()
-                                    .id("agent-status")
-                                    .role(Role::Status)
+                                LiveRegion::new("agent-status", status_label)
                                     .text_caption()
-                                    .text_color(theme.muted_foreground)
-                                    .child(status_label),
+                                    .text_color(theme.muted_foreground),
                             )
                         },
                     )
@@ -2907,10 +2907,11 @@ impl AgentPanel {
             // A deleted or inserted line can itself begin with --- or +++.
             .children(diff.lines().skip(3).map(|line| {
                 let (sign, content) = line.split_at(1);
-                let color = if sign == "+" {
-                    theme.success
-                } else {
-                    theme.danger
+                let color = match sign {
+                    "+" => theme.success,
+                    "-" => theme.danger,
+                    // The lines between two places are the same in both.
+                    _ => return div().px_1().text_color(theme.muted_foreground).child("…"),
                 };
                 h_flex()
                     .w_full()

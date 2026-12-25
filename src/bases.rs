@@ -26,6 +26,7 @@ mod compatibility;
 mod dataview;
 mod filter_builder;
 mod menus;
+pub(crate) mod places;
 mod report_view;
 mod view_tabs;
 
@@ -34,8 +35,8 @@ pub use compatibility::base_diagnostics;
 use compatibility::Filter;
 pub use dataview::dataview_diagnostic;
 
-use crate::accessibility::{ActionExt, IconButtonExt};
-use crate::app::Workspace;
+use crate::accessibility::{fold_name, ActionExt, IconButtonExt};
+use crate::app::{takes_press, Workspace};
 use crate::dialogs::{DialogExt, DialogSize};
 use crate::document::Document;
 use crate::properties;
@@ -48,11 +49,13 @@ use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::scroll::ScrollbarAxis;
 use gpui_kit::component::{
     h_flex, v_flex, ActiveTheme, ElementExt as _, Icon, Sizable as _, WindowExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use places::{card_name, cell_name, Bands, Place};
 use serde_yaml::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -73,6 +76,7 @@ fn row_context_menu(
         .file_stem()
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_default();
+    let menu = menu.accessibility_label(crate::native_path::name(&path));
     menu.item(
         PopupMenuItem::new(lang.text("Open", "Åpne"))
             .icon(assets::IconName::File)
@@ -126,7 +130,7 @@ fn open_path_click(
     cx: &mut App,
 ) {
     let _ = workspace.update(cx, |ws, cx| {
-        if ev.modifiers().secondary() {
+        if ev.modifiers().secondary(cx) {
             ws.open_document_new_tab(path, window, cx)
         } else {
             ws.open_document_pub(path, window, cx)
@@ -187,7 +191,8 @@ fn lit_of(value: &Value) -> Lit {
     }
 }
 
-/// Total order for sort: Null < Bool < Num < Str < List.
+/// Total order for sort: Null < Bool < Num < Str < List. The shorter list
+/// comes first, and then the values decide, so that equal ones stand together.
 fn lit_cmp(a: &Lit, b: &Lit) -> std::cmp::Ordering {
     fn rank(l: &Lit) -> u8 {
         match l {
@@ -206,7 +211,11 @@ fn lit_cmp(a: &Lit, b: &Lit) -> std::cmp::Ordering {
         (Lit::Bool(x), Lit::Bool(y)) => x.cmp(y),
         (Lit::Num(x), Lit::Num(y)) => x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal),
         (Lit::Str(x), Lit::Str(y)) => x.cmp(y),
-        (Lit::List(x), Lit::List(y)) => x.len().cmp(&y.len()),
+        (Lit::List(x), Lit::List(y)) => (x.len().cmp(&y.len())).then_with(|| {
+            let mut each = x.iter().zip(y).map(|(x, y)| lit_cmp(x, y));
+            each.find(|by| by.is_ne())
+                .unwrap_or(std::cmp::Ordering::Equal)
+        }),
         _ => std::cmp::Ordering::Equal,
     }
 }
@@ -2110,6 +2119,9 @@ type Palette = gpui_kit::component::theme::ThemeColor;
 const NAME_WIDTH: f32 = 200.;
 /// The room a table gives a column the file does not size.
 const COLUMN_WIDTH: f32 = 140.;
+const CARD_WIDTH: f32 = 210.;
+/// The room around and between cards, in rem.
+const CARD_GAP: f32 = 0.75;
 
 /// A tick box for a yes-or-no value, as the reference editor shows it.
 fn bool_icon(checked: bool, theme: &Palette) -> AnyElement {
@@ -2172,13 +2184,16 @@ fn table_value(cell: &Cell, theme: &Palette) -> AnyElement {
 /// first column takes the room that is left and the rest hold a fixed width.
 /// `sizes` is `col_size` overlaid with any in-progress drag-resize. The gap
 /// on the right keeps a right-aligned number off the next column.
+/// There is room before it too, for the ring of the keyboard: a line of cells
+/// starts 8 pixels in and ends 16 before the edge.
 fn sized_cell<T: gpui::Styled>(d: T, sizes: &[Option<f32>], cix: usize) -> T {
     match sizes.get(cix).copied().flatten() {
         Some(w) => d.w(px(w)).flex_none(),
         None if cix == 0 => d.flex_1().min_w(px(NAME_WIDTH)),
         None => d.w(px(COLUMN_WIDTH)).flex_none(),
     }
-    .pr_3()
+    .pl_1()
+    .pr_2()
 }
 
 /// The width a table needs before it scrolls sideways.
@@ -3175,15 +3190,7 @@ struct ViewDrag(usize);
 
 impl Render for KanbanDrag {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px_2()
-            .py_1()
-            .rounded(cx.theme().radius)
-            .bg(cx.theme().popover)
-            .border_1()
-            .border_color(cx.theme().border)
-            .text_label()
-            .child(self.label.clone())
+        crate::app::drag_label(&self.label, cx)
     }
 }
 
@@ -4474,8 +4481,15 @@ pub struct BaseView {
     cell_input: Entity<InputState>,
     /// The rows and columns on show while a cell is edited.
     cell_grid: Option<cell_edit::Grid>,
+    /// The arrows were in the table when the cell was opened.
+    cell_by_keys: bool,
     /// How wide the toolbar was drawn last, for the tabs that fit in it.
     strip_width: f32,
+    /// The view tab the arrows are at, and the keyboard there.
+    tab_at: Option<usize>,
+    tab_focus: FocusHandle,
+    /// The arrows among the rows or the cards.
+    places: places::Places,
     /// Whether the filter builder is open under its button.
     filter_open: bool,
     /// The property and the comparison the builder stands on.
@@ -4648,6 +4662,9 @@ impl BaseView {
         });
         let (cell_input, cell_sub) = Self::cell_parts(window, cx);
         let (filter_value, filter_sub) = Self::filter_parts(window, cx);
+        let own_page = matches!(spec_src, SpecSrc::Doc(_));
+        let note = (!own_page).then(|| (workspace.clone(), cx.entity_id()));
+        let table_scroll = ScrollHandle::new();
         Self {
             spec_src,
             workspace,
@@ -4661,12 +4678,16 @@ impl BaseView {
             rename_input: cx.new(|cx| InputState::new(window, cx)),
             formula_input: cx.new(|cx| InputState::new(window, cx)),
             menu_revision: None,
-            table_scroll: ScrollHandle::new(),
+            table_scroll: table_scroll.clone(),
             col_resize: None,
             cell_edit: None,
             cell_input,
             cell_grid: None,
+            cell_by_keys: false,
             strip_width: 0.,
+            tab_at: None,
+            tab_focus: cx.focus_handle().tab_index(0).tab_stop(true),
+            places: places::Places::new(note, table_scroll, cx),
             filter_open: false,
             filter_prop: None,
             filter_op: 0,
@@ -4941,7 +4962,7 @@ fn open_calendar_overflow(
                     },
                 ));
         dialog
-            .named_dialog(
+            .named_form(
                 format!("{} · {day}", lang.text("More notes", "Flere notater")),
                 DialogSize::Small,
                 lang,
@@ -5021,6 +5042,8 @@ impl BaseView {
             let this = this.clone();
             div()
                 .id((id, 0usize))
+                .debug_selector(|| id.into())
+                .map(|button| takes_press(button, &self.workspace))
                 .named_action(action, theme.ring)
                 .min_w(px(24.))
                 .text_center()
@@ -5078,6 +5101,8 @@ impl BaseView {
                 let mut items = by_day.remove(&day).unwrap_or_default();
                 let mut cell = div()
                     .id(("cal-day", (w * 7 + c) as usize))
+                    .debug_selector(|| format!("cal-day-{}", w * 7 + c))
+                    .map(|cell| takes_press(cell, &self.workspace))
                     .role(Role::Button)
                     .aria_label(format!("{} {day}", lang.text("Daily note", "Dagsnotat")))
                     .flex_1()
@@ -5300,6 +5325,8 @@ impl BaseView {
             body = body.child(
                 h_flex()
                     .id(("timeline-item", index))
+                    .debug_selector(|| format!("timeline-item-{index}"))
+                    .map(|item| takes_press(item, &self.workspace))
                     .role(Role::Button)
                     .aria_label(format!("{} {title}", lang.text("Open", "Åpne")))
                     .absolute()
@@ -5415,6 +5442,9 @@ impl Render for BaseView {
                 input.set_placeholder(placeholder, window, cx)
             });
         }
+        if !self.tab_focus.is_focused(window) {
+            self.tab_at = None;
+        }
         let theme = cx.theme();
         let this = cx.entity();
 
@@ -5446,7 +5476,11 @@ impl Render for BaseView {
 
         // Toolbar row: view switcher on the left, "new note" on the
         // right. Views only appear when the spec declares >1.
-        let mut tabs = h_flex().gap_1().min_w_0().overflow_hidden();
+        let mut tabs = h_flex()
+            .id("base-views")
+            .gap_1()
+            .min_w_0()
+            .overflow_hidden();
         let writable = matches!(self.spec_src, SpecSrc::Doc(_));
         let tabbed = computed.view_names.len() > 1 || writable;
         // In a narrow pane the tabs that do not fit go under a menu, and
@@ -5472,6 +5506,25 @@ impl Render for BaseView {
             .map(|(ix, name)| (ix, name.clone(), computed.view_kinds.get(ix).cloned()))
             .collect();
         if tabbed {
+            // One stop for Tab, and the arrows go along the views. Return
+            // shows the one they are at.
+            let shown = self.view_ix.min(computed.view_names.len() - 1);
+            let tab_at = self.tab_at.filter(|ix| strip.contains(ix));
+            let tab_at = tab_at.unwrap_or(shown);
+            let along = strip.clone();
+            tabs = tabs
+                .role(Role::TabList)
+                .aria_label(lang.text("Views", "Visninger"))
+                .on_key_down(cx.listener(move |view, event: &KeyDownEvent, _, cx| {
+                    let at = along.iter().position(|ix| *ix == tab_at);
+                    let next =
+                        at.and_then(|at| crate::app::tab_step(&event.keystroke, at, along.len()));
+                    if let Some(next) = next {
+                        view.tab_at = Some(along[next]);
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                }));
             for (ix, name) in computed.view_names.iter().enumerate() {
                 if !strip.contains(&ix) {
                     continue;
@@ -5482,6 +5535,19 @@ impl Render for BaseView {
                     div()
                         .id(("base-view", ix))
                         .debug_selector(move || format!("base-view-{ix}"))
+                        .map(|tab| takes_press(tab, &self.workspace))
+                        .role(Role::Tab)
+                        .aria_label(name.clone())
+                        .aria_selected(ix == shown)
+                        .ring_inside(theme.ring)
+                        .when(ix == tab_at, |tab| tab.track_focus(&self.tab_focus))
+                        // The arrows go on in the view a click shows.
+                        .when(writable, |tab| {
+                            tab.on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|view, _, window, cx| view.places.press(window, cx)),
+                            )
+                        })
                         // Only the view on show is ever cut.
                         .min_w_0()
                         .when(!selected, |d| d.flex_shrink_0())
@@ -5672,7 +5738,7 @@ impl Render for BaseView {
                         div()
                             .id("base-search")
                             .debug_selector(|| "base-search".into())
-                            .w(px(view_tabs::SEARCH))
+                            .w(rems(view_tabs::SEARCH))
                             .max_w_full()
                             // In Live a click on the database opens its text,
                             // also one that began here and ended beside it.
@@ -5701,6 +5767,7 @@ impl Render for BaseView {
                             .accessibility_label(words.note)
                             .when(!icons, |button| button.label(words.note))
                             .debug_selector(|| "base-new-note".into())
+                            .map(|button| takes_press(button, &self.workspace))
                             .tooltip(lang.text(
                                 "New note matching this view",
                                 "Nytt notat i denne visningen",
@@ -5741,6 +5808,82 @@ impl Render for BaseView {
         let calendar = computed.kind == "calendar";
         let timeline = computed.kind == "timeline";
         let list = computed.kind == "list";
+        let table = !(cards || kanban || calendar || timeline || list);
+
+        // The groups come by their value. In a table a heading sorts the rows
+        // of each; the comparisons use the raw `Lit`.
+        let gix = computed.group_ix.unwrap_or(usize::MAX);
+        let mut order: Vec<usize> = (0..visible.len()).collect();
+        let sorted = self.sort.filter(|_| table);
+        let groups = computed.grouped.then_some((gix, computed.group_desc));
+        let group = groups.map(|(gix, _)| gix);
+        for (cix, desc) in sorted.into_iter().chain(groups) {
+            order.sort_by(|a, b| {
+                let ord = lit_cmp(&visible[*a].cells[cix].lit, &visible[*b].cells[cix].lit);
+                if desc {
+                    ord.reverse()
+                } else {
+                    ord
+                }
+            });
+        }
+        // A board has a column for each value on show.
+        let mut columns: Vec<(String, Vec<&Row>)> = Vec::new();
+        for row in order.iter().filter(|_| kanban).map(|ix| visible[*ix]) {
+            let value = row
+                .cells
+                .get(gix)
+                .map(|v| v.text.trim().to_string())
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| lang.text("No value", "Ingen verdi").into());
+            match columns.iter_mut().find(|(name, _)| *name == value) {
+                Some((_, items)) => items.push(row),
+                None => columns.push((value, vec![row])),
+            }
+        }
+
+        // What the arrows go between.
+        let mut lines: Vec<Vec<Place>> = Vec::new();
+        for (gcol, (_, items)) in columns.iter().enumerate() {
+            let cards = items.iter().map(|row| Place::Note(row.path.clone()));
+            let new = computed.group_prop.is_some().then_some(Place::New(gcol));
+            lines.push(cards.chain(new).collect());
+        }
+        if table {
+            lines.push((0..computed.headers.len()).map(Place::Heading).collect());
+        }
+        let gap = f32::from(window.rem_size()) * CARD_GAP;
+        let beside = ((self.strip_width - gap) / (CARD_WIDTH + gap)).max(1.) as usize;
+        let mut band: Option<&str> = None;
+        let mut bands = Bands::default();
+        for row in order.iter().map(|ix| visible[*ix]) {
+            let value = row.cells.get(gix).filter(|_| computed.grouped);
+            let value = value.map(|cell| cell.text.as_str());
+            let next = std::mem::replace(&mut band, value) != value;
+            if table {
+                if let Some(value) = value {
+                    if next {
+                        lines.push(vec![bands.next(value)]);
+                    }
+                    if self
+                        .collapsed_groups
+                        .contains(&(self.view_ix, value.into()))
+                    {
+                        continue;
+                    }
+                }
+                let cell = |cix| Place::Cell(row.path.clone(), cix);
+                lines.push((0..row.cells.len()).map(cell).collect());
+            } else if cards || list {
+                let card = Place::Note(row.path.clone());
+                match lines.last_mut() {
+                    Some(line) if cards && !next && line.len() < beside => line.push(card),
+                    _ => lines.push(vec![card]),
+                }
+            }
+        }
+        self.places.show(self.view_ix, lines, kanban);
+
         // A column of numbers is set to the right, and so is its heading.
         let numeric: Vec<bool> = (0..computed.columns.len())
             .map(|cix| {
@@ -5755,7 +5898,8 @@ impl Render for BaseView {
         let name_column = computed.columns.first().is_some_and(|c| c == "file.name");
         let header = h_flex()
             .w_full()
-            .px_3()
+            .pl_2()
+            .pr_4()
             .py_1()
             .min_h(px(30.))
             .border_b_1()
@@ -5767,7 +5911,22 @@ impl Render for BaseView {
                 let label = computed.header(ix, lang);
                 let sorted = self.sort.filter(|(c, _)| *c == ix);
                 let writable = matches!(self.spec_src, SpecSrc::Doc(_));
-                sized_cell(div().id(("base-h", ix)), &eff_sizes, ix)
+                let mut name = format!("{} {label}", lang.text("Sort by", "Sorter etter"));
+                if let Some((_, down)) = sorted {
+                    name.push_str(match down {
+                        true => lang.text(" · descending", " · synkende"),
+                        false => lang.text(" · ascending", " · stigende"),
+                    });
+                }
+                let heading = self.places.stand(
+                    div().id(("base-h", ix)),
+                    Place::Heading(ix),
+                    name,
+                    Some(&self.table_scroll),
+                    cx,
+                );
+                sized_cell(heading, &eff_sizes, ix)
+                    .debug_selector(|| format!("base-heading-{ix}"))
                     .relative()
                     .text_caption()
                     .font_medium()
@@ -5934,38 +6093,15 @@ impl Render for BaseView {
         } else if calendar {
             rows = rows.child(self.render_calendar(&this, &computed, &visible, lang, cx));
         } else if kanban {
-            // Group rows on the resolved column's display value —
-            // `groupBy: {direction}` orders the columns by value.
-            let gix = computed.group_ix.unwrap_or(usize::MAX);
-            let mut ordered: Vec<&Row> = visible.to_vec();
-            if computed.grouped {
-                ordered.sort_by(|a, b| {
-                    let ord = lit_cmp(&a.cells[gix].lit, &b.cells[gix].lit);
-                    if computed.group_desc {
-                        ord.reverse()
-                    } else {
-                        ord
-                    }
-                });
-            }
-            let mut groups: Vec<(String, Vec<&Row>)> = Vec::new();
-            for row in ordered {
-                let value = row
-                    .cells
-                    .get(gix)
-                    .map(|v| v.text.trim().to_string())
-                    .filter(|v| !v.is_empty())
-                    .unwrap_or_else(|| lang.text("No value", "Ingen verdi").into());
-                match groups.iter_mut().find(|(name, _)| *name == value) {
-                    Some((_, items)) => items.push(row),
-                    None => groups.push((value, vec![row])),
-                }
-            }
-            // Columns stretch to the board's full height (default
-            // `items` alignment, no items_start) so a card dropped
-            // anywhere under a column still lands on it.
-            let mut board = h_flex().gap_3().p_3().h_full();
-            for (gcol, (name, items)) in groups.into_iter().enumerate() {
+            // The board fills the page and its columns the board, so a card
+            // dropped anywhere under a column still lands on it.
+            let mut board = h_flex()
+                .items_stretch()
+                .flex_grow_1()
+                .flex_shrink_0()
+                .gap_3()
+                .p_3();
+            for (gcol, (name, items)) in columns.into_iter().enumerate() {
                 let group = items.first().and_then(|row| row.cells.get(gix));
                 let held = computed
                     .group_prop
@@ -5978,10 +6114,13 @@ impl Render for BaseView {
                     .and_then(|cell| cell.written.as_ref())
                     .map(Lit::display);
                 let name = written.clone().unwrap_or(name);
+                let called = name.clone();
                 let mut col = v_flex()
                     .id(("kanban-col", gcol))
+                    .debug_selector(|| format!("column-{name}"))
+                    .role(Role::Group)
+                    .aria_label(format!("{name} · {}", items.len()))
                     .w(px(240.))
-                    .h_full()
                     .flex_none()
                     .gap_1()
                     .p_2()
@@ -6040,8 +6179,19 @@ impl Render for BaseView {
                 for (cix, row) in items.iter().enumerate() {
                     let path = row.path.clone();
                     let workspace = self.workspace.clone();
-                    let mut card = v_flex()
-                        .id(("kanban-card", gcol * 1000 + cix))
+                    // The column already says what the card is grouped by.
+                    let details: Vec<usize> = (1..row.cells.len())
+                        .filter(|cix| *cix != gix && !row.cells[*cix].text.trim().is_empty())
+                        .take(3)
+                        .collect();
+                    let card = self.places.stand(
+                        v_flex().id(("kanban-card", gcol * 1000 + cix)),
+                        Place::Note(row.path.clone()),
+                        card_name(&computed, row, Some(gix), &details, lang),
+                        Some(&self.places.scroll),
+                        cx,
+                    );
+                    let mut card = card
                         .debug_selector(|| format!("card-{}", stem_of(&path.to_string_lossy())))
                         .gap_0p5()
                         .p_2()
@@ -6051,11 +6201,15 @@ impl Render for BaseView {
                         .rounded(theme.radius)
                         .cursor_pointer()
                         .on_drag(path.clone(), {
+                            let workspace = self.workspace.clone();
                             let label: SharedString = row_title(&computed, row).into();
                             move |_, _, _, cx| {
-                                cx.new(|_| KanbanDrag {
+                                let label = cx.new(|_| KanbanDrag {
                                     label: label.clone(),
-                                })
+                                });
+                                let drag = label.downgrade().into();
+                                let _ = workspace.update(cx, |ws, _| ws.drag_card(drag));
+                                label
                             }
                         })
                         .on_click(move |ev, window, cx| {
@@ -6116,16 +6270,9 @@ impl Render for BaseView {
                             .truncate()
                             .child(row_title(&computed, row)),
                     );
-                    // The column already says what the card is grouped by.
-                    let details = row
-                        .cells
-                        .iter()
-                        .enumerate()
-                        .skip(1)
-                        .filter(|(cix, cell)| *cix != gix && !cell.text.trim().is_empty())
-                        .take(3);
-                    for (cix, cell) in details {
-                        card = card.child(prop_cell(computed.header(cix, lang), cell, theme));
+                    for cix in details {
+                        let header = computed.header(cix, lang);
+                        card = card.child(prop_cell(header, &row.cells[cix], theme));
                     }
                     col = col.child(card);
                 }
@@ -6143,21 +6290,31 @@ impl Render for BaseView {
                         fm.retain(|(key, _)| *key != prop);
                         fm.push((prop, yaml));
                     }
+                    let at = self.places.is_at(&Place::New(gcol));
+                    let new = lang.text("New", "Ny");
+                    let follow = self.places.follow(Some(&self.places.scroll));
                     col = col.child(
-                        Button::new(("kanban-new", gcol))
-                            .ghost()
-                            .small()
-                            .w_full()
-                            .icon(assets::IconName::Plus)
-                            .label(lang.text("New", "Ny"))
-                            .on_click(move |_, window, cx| {
-                                let Some(root) = vault_root.clone() else {
-                                    return;
-                                };
-                                let _ = workspace.update(cx, |workspace, cx| {
-                                    workspace.new_note_in(root.clone(), fm.clone(), window, cx);
-                                });
-                            }),
+                        div().w_full().when(at, |d| d.on_prepaint(follow)).child(
+                            Button::new(("kanban-new", gcol))
+                                .debug_selector(|| format!("kanban-new-{gcol}"))
+                                .map(|button| takes_press(button, &self.workspace))
+                                .ghost()
+                                .small()
+                                .w_full()
+                                .icon(assets::IconName::Plus)
+                                .label(new)
+                                .accessibility_label(format!("{new} · {called}"))
+                                .tab_stop(at)
+                                .when(at, |button| button.track_focus(&self.places.focus))
+                                .on_click(move |_, window, cx| {
+                                    let Some(root) = vault_root.clone() else {
+                                        return;
+                                    };
+                                    let _ = workspace.update(cx, |workspace, cx| {
+                                        workspace.new_note_in(root.clone(), fm.clone(), window, cx);
+                                    });
+                                }),
+                        ),
                     );
                 }
                 board = board.child(col);
@@ -6166,18 +6323,8 @@ impl Render for BaseView {
         } else if cards {
             // `group_by` sections: a full-width band between groups,
             // then that group's cards. Groups order by lit value.
-            let gix = computed.group_ix.unwrap_or(usize::MAX);
-            let mut order: Vec<usize> = (0..visible.len()).collect();
             let mut group_counts: std::collections::HashMap<&str, usize> = Default::default();
             if computed.grouped {
-                order.sort_by(|a, b| {
-                    let ord = lit_cmp(&visible[*a].cells[gix].lit, &visible[*b].cells[gix].lit);
-                    if computed.group_desc {
-                        ord.reverse()
-                    } else {
-                        ord
-                    }
-                });
                 for row in visible.iter().copied() {
                     let key = row
                         .cells
@@ -6188,7 +6335,8 @@ impl Render for BaseView {
                 }
             }
             let mut last_group: Option<&str> = None;
-            let mut grid = div().flex().flex_wrap().gap_3().p_3();
+            let gap = rems(CARD_GAP);
+            let mut grid = div().flex().flex_wrap().gap(gap).p(gap);
             for ix in order {
                 let row = visible[ix];
                 if computed.grouped {
@@ -6204,8 +6352,13 @@ impl Render for BaseView {
                         } else {
                             row.cells[gix].shown()
                         };
+                        let count = group_counts.get(key).copied().unwrap_or(0);
+                        let band = format!("{label} · {count}");
                         grid = grid.child(
                             div()
+                                .id(("base-card-group", ix))
+                                .role(Role::Heading)
+                                .aria_label(band.clone())
                                 .w_full()
                                 .flex_none()
                                 .border_b_1()
@@ -6214,19 +6367,28 @@ impl Render for BaseView {
                                 .text_caption()
                                 .font_semibold()
                                 .text_color(theme.muted_foreground)
-                                .child(format!(
-                                    "{} · {}",
-                                    label,
-                                    group_counts.get(key).copied().unwrap_or(0)
-                                )),
+                                .child(band),
                         );
                     }
                 }
                 let path = row.path.clone();
                 let workspace = self.workspace.clone();
-                let mut card = v_flex()
-                    .id(("base-card", ix))
-                    .w(px(210.))
+                let details: Vec<usize> = (1..row.cells.len())
+                    .take(3)
+                    .filter(|cix| !row.cells[*cix].text.trim().is_empty())
+                    .collect();
+                let place = Place::Note(row.path.clone());
+                let ringed = self.places.ringed(&place, window);
+                let card = self.places.stand(
+                    v_flex().id(("base-card", ix)),
+                    place,
+                    card_name(&computed, row, group, &details, lang),
+                    None,
+                    cx,
+                );
+                let mut card = card
+                    .debug_selector(|| format!("card-{}", stem_of(&path.to_string_lossy())))
+                    .w(px(CARD_WIDTH))
                     .border_1()
                     .border_color(theme.border)
                     .rounded(theme.radius)
@@ -6277,7 +6439,7 @@ impl Render for BaseView {
                     };
                     let mut art = img(source).w_full();
                     art = match computed.image_aspect {
-                        Some(r) if r > 0.0 => art.h(px(210. / r as f32)),
+                        Some(r) if r > 0.0 => art.h(px(CARD_WIDTH / r as f32)),
                         _ => art.h(px(110.)),
                     };
                     card = card.child(art.object_fit(fit));
@@ -6291,30 +6453,24 @@ impl Render for BaseView {
                         .truncate()
                         .child(row_title(&computed, row)),
                 );
-                for (cix, cell) in row.cells.iter().enumerate().skip(1).take(3) {
-                    if !cell.text.trim().is_empty() {
-                        body = body.child(prop_cell(computed.header(cix, lang), cell, theme));
-                    }
+                for cix in details {
+                    let header = computed.header(cix, lang);
+                    body = body.child(prop_cell(header, &row.cells[cix], theme));
                 }
-                grid = grid.child(card.child(body));
+                // A picture covers the ring on three sides.
+                let ring = || {
+                    let line = div().absolute().inset_0().rounded(theme.radius);
+                    line.border_1().border_color(theme.ring)
+                };
+                grid = grid.child(card.child(body).when(ringed, |card| card.child(ring())));
             }
             rows = rows.child(grid);
         } else if list {
             // The list view: one compact line per note with its picture,
             // its name and the first three properties, each under a quiet
             // heading. `group_by` bands the lines like the table view does.
-            let gix = computed.group_ix.unwrap_or(usize::MAX);
-            let mut order: Vec<usize> = (0..visible.len()).collect();
             let mut group_counts: std::collections::HashMap<&str, usize> = Default::default();
             if computed.grouped {
-                order.sort_by(|a, b| {
-                    let ord = lit_cmp(&visible[*a].cells[gix].lit, &visible[*b].cells[gix].lit);
-                    if computed.group_desc {
-                        ord.reverse()
-                    } else {
-                        ord
-                    }
-                });
                 for row in visible.iter().copied() {
                     let key = row
                         .cells
@@ -6328,6 +6484,7 @@ impl Render for BaseView {
             // Every line keeps the same columns, so values line up.
             let has_art = visible.iter().any(|row| row.cover.is_some());
             let detail_columns = 1..computed.columns.len().min(4);
+            let details: Vec<usize> = detail_columns.clone().collect();
             let art_gap = || div().w(px(22.)).flex_none();
             let mut items = v_flex().w_full().p_2().gap_0p5();
             if !visible.is_empty() {
@@ -6375,9 +6532,13 @@ impl Render for BaseView {
                         } else {
                             row.cells[gix].shown()
                         };
+                        let count = group_counts.get(key).copied().unwrap_or(0);
+                        let band = format!("{label} · {count}");
                         items = items.child(
                             div()
                                 .id(("base-list-group", ix))
+                                .role(Role::Heading)
+                                .aria_label(band.clone())
                                 .px_2()
                                 .py_1()
                                 .mt_1()
@@ -6386,18 +6547,22 @@ impl Render for BaseView {
                                 .text_caption()
                                 .font_semibold()
                                 .text_color(theme.muted_foreground)
-                                .child(format!(
-                                    "{} · {}",
-                                    label,
-                                    group_counts.get(key).copied().unwrap_or(0)
-                                )),
+                                .child(band),
                         );
                     }
                 }
                 let path = row.path.clone();
                 let workspace = self.workspace.clone();
-                let mut line = h_flex()
-                    .id(("base-list", ix))
+                let line = self.places.stand(
+                    h_flex()
+                        .id(("base-list", ix))
+                        .debug_selector(|| format!("line-{}", stem_of(&path.to_string_lossy()))),
+                    Place::Note(row.path.clone()),
+                    card_name(&computed, row, group, &details, lang),
+                    None,
+                    cx,
+                );
+                let mut line = line
                     .w_full()
                     .gap_2()
                     .items_center()
@@ -6478,47 +6643,6 @@ impl Render for BaseView {
             }
             rows = rows.child(items);
         } else {
-            // Interactive header sort orders rows at render time —
-            // `Computed` stays cached; comparisons use the raw `Lit`.
-            let mut order: Vec<usize> = (0..visible.len()).collect();
-            let gix = computed.group_ix.unwrap_or(usize::MAX);
-            // Grouped views sort by the group column first so same-value
-            // rows land in consecutive runs; the header sort then applies
-            // within each group.
-            if computed.grouped {
-                order.sort_by(|a, b| {
-                    let ord = lit_cmp(&visible[*a].cells[gix].lit, &visible[*b].cells[gix].lit);
-                    let ord = if computed.group_desc {
-                        ord.reverse()
-                    } else {
-                        ord
-                    };
-                    ord.then_with(|| {
-                        self.sort
-                            .map(|(cix, desc)| {
-                                let ord = lit_cmp(
-                                    &visible[*a].cells[cix].lit,
-                                    &visible[*b].cells[cix].lit,
-                                );
-                                if desc {
-                                    ord.reverse()
-                                } else {
-                                    ord
-                                }
-                            })
-                            .unwrap_or(std::cmp::Ordering::Equal)
-                    })
-                });
-            } else if let Some((cix, desc)) = self.sort {
-                order.sort_by(|a, b| {
-                    let ord = lit_cmp(&visible[*a].cells[cix].lit, &visible[*b].cells[cix].lit);
-                    if desc {
-                        ord.reverse()
-                    } else {
-                        ord
-                    }
-                });
-            }
             // Per-group row counts for "value · n" headers.
             let mut group_counts: std::collections::HashMap<&str, usize> =
                 std::collections::HashMap::new();
@@ -6530,6 +6654,7 @@ impl Render for BaseView {
                 }
             }
             let mut last_group: Option<&str> = None;
+            let mut bands = Bands::default();
             let mut group_collapsed = false;
             // The rows on show, for the keys that move on from a cell.
             let mut shown: Vec<PathBuf> = Vec::new();
@@ -6555,51 +6680,71 @@ impl Render for BaseView {
                     } else {
                         assets::IconName::ChevronDown
                     };
-                    rows = rows.child(
+                    let band = self.places.stand(
                         div()
                             .id(("base-group", ix))
+                            .debug_selector(|| format!("base-group-{ix}")),
+                        bands.next(&row.cells[gix].text),
+                        fold_name(&format!("{label} · {count}"), !group_collapsed, cx),
+                        None,
+                        cx,
+                    );
+                    // The band is as wide as the columns. What it says stays
+                    // in sight as they are scrolled sideways.
+                    let aside = self.table_scroll.offset().x;
+                    rows = rows.child(
+                        div()
                             .w_full()
-                            .px_3()
-                            .py_1()
                             .border_b_1()
                             .border_color(theme.border.opacity(0.5))
                             .bg(theme.muted.opacity(0.3))
-                            .cursor_pointer()
-                            .on_click({
-                                let this = this.clone();
-                                let gkey = gkey.clone();
-                                move |_, _window, cx| {
-                                    this.update(cx, |view, cx| {
-                                        if !view.collapsed_groups.insert(gkey.clone()) {
-                                            view.collapsed_groups.remove(&gkey);
-                                        }
-                                        cx.notify();
-                                    });
-                                }
-                            })
                             .child(
-                                h_flex()
-                                    .w_full()
-                                    .items_center()
-                                    .gap_2()
+                                band.aria_expanded(!group_collapsed)
+                                    .relative()
+                                    .left(-aside)
+                                    .map(|band| match self.strip_width > 0. {
+                                        true => band.w(px(self.strip_width)),
+                                        false => band.w_full(),
+                                    })
+                                    .px_3()
+                                    .py_1()
+                                    .cursor_pointer()
+                                    .on_click({
+                                        let this = this.clone();
+                                        let gkey = gkey.clone();
+                                        move |_, _window, cx| {
+                                            this.update(cx, |view, cx| {
+                                                if !view.collapsed_groups.insert(gkey.clone()) {
+                                                    view.collapsed_groups.remove(&gkey);
+                                                }
+                                                cx.notify();
+                                            });
+                                        }
+                                    })
                                     .child(
-                                        Icon::new(chevron)
-                                            .size_3()
-                                            .text_color(theme.muted_foreground),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_caption()
-                                            .font_semibold()
-                                            .text_color(theme.muted_foreground)
-                                            .truncate()
-                                            .child(label),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_caption()
-                                            .text_color(theme.muted_foreground)
-                                            .child(format!("{count}")),
+                                        h_flex()
+                                            .w_full()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(
+                                                Icon::new(chevron)
+                                                    .size_3()
+                                                    .text_color(theme.muted_foreground),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_caption()
+                                                    .font_semibold()
+                                                    .text_color(theme.muted_foreground)
+                                                    .truncate()
+                                                    .child(label),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_caption()
+                                                    .text_color(theme.muted_foreground)
+                                                    .child(format!("{count}")),
+                                            ),
                                     ),
                             ),
                     );
@@ -6613,8 +6758,11 @@ impl Render for BaseView {
                 rows = rows.child(
                     div()
                         .id(("base-row", ix))
+                        .debug_selector(|| format!("base-row-{ix}"))
+                        .map(|row| takes_press(row, &self.workspace))
                         .w_full()
-                        .px_3()
+                        .pl_2()
+                        .pr_4()
                         .py_1p5()
                         .border_b_1()
                         .border_color(theme.border.opacity(0.5))
@@ -6627,35 +6775,40 @@ impl Render for BaseView {
                                     // A note is named without its `.md`.
                                     let name = (cix == 0 && name_column && !cell.text.is_empty())
                                         .then(|| note_name(&cell.text).to_string());
+                                    let stand = |id: (&'static str, usize)| {
+                                        let place = Place::Cell(row.path.clone(), cix);
+                                        let called = cell_name(&computed, row, cix, lang);
+                                        let aside = Some(&self.table_scroll);
+                                        let cell = div().id(id);
+                                        let cell =
+                                            self.places.stand(cell, place, called, aside, cx);
+                                        sized_cell(cell, &eff_sizes, cix)
+                                    };
                                     if self.cell_edit.as_ref().is_some_and(|edit| {
                                         edit.is_at(&row.path, cix, editable_prop(cix).as_deref())
                                     }) {
-                                        self.cell_field(&eff_sizes, cix, lang, cx)
+                                        self.cell_field(&eff_sizes, cix, cx)
                                     } else if let Some(target) = &cell.link {
                                         let target = target.clone();
                                         let workspace = self.workspace.clone();
-                                        sized_cell(
-                                            div().id(("base-cell-link", ix * 4096 + cix)),
-                                            &eff_sizes,
-                                            cix,
-                                        )
-                                        .text_label()
-                                        .truncate()
-                                        .text_color(theme.link)
-                                        .cursor_pointer()
-                                        .hover(|s| s.underline())
-                                        .on_click(move |ev, window, cx| {
-                                            cx.stop_propagation();
-                                            open_path_click(
-                                                &workspace,
-                                                target.clone(),
-                                                ev,
-                                                window,
-                                                cx,
-                                            )
-                                        })
-                                        .child(name.unwrap_or_else(|| cell.text.clone()))
-                                        .into_any_element()
+                                        stand(("base-cell-link", ix * 4096 + cix))
+                                            .text_label()
+                                            .truncate()
+                                            .text_color(theme.link)
+                                            .cursor_pointer()
+                                            .hover(|s| s.underline())
+                                            .on_click(move |ev, window, cx| {
+                                                cx.stop_propagation();
+                                                open_path_click(
+                                                    &workspace,
+                                                    target.clone(),
+                                                    ev,
+                                                    window,
+                                                    cx,
+                                                )
+                                            })
+                                            .child(name.unwrap_or_else(|| cell.text.clone()))
+                                            .into_any_element()
                                     } else if let Some(prop) = editable_prop(cix) {
                                         let at = cell_edit::CellAt {
                                             path: row.path.clone(),
@@ -6663,28 +6816,32 @@ impl Render for BaseView {
                                             prop,
                                         };
                                         let this = this.clone();
-                                        sized_cell(
-                                            div()
-                                                .id(("base-cell", ix * 4096 + cix))
-                                                .debug_selector(|| format!("base-cell-{ix}-{cix}")),
-                                            &eff_sizes,
-                                            cix,
-                                        )
-                                        .text_label()
-                                        .truncate()
-                                        .text_color(theme.foreground)
-                                        .cursor_pointer()
-                                        .on_click(move |_, window, cx| {
-                                            cx.stop_propagation();
-                                            this.update(cx, |view, cx| {
-                                                view.begin_cell(at.clone(), window, cx)
-                                            });
-                                        })
-                                        .when(matches!(cell.lit, Lit::Num(_)), |d| d.text_right())
-                                        .child(table_value(cell, theme))
-                                        .into_any_element()
+                                        stand(("base-cell", ix * 4096 + cix))
+                                            .debug_selector(|| format!("base-cell-{ix}-{cix}"))
+                                            .text_label()
+                                            .truncate()
+                                            .text_color(theme.foreground)
+                                            .cursor_pointer()
+                                            .on_click(move |_, window, cx| {
+                                                cx.stop_propagation();
+                                                this.update(cx, |view, cx| {
+                                                    view.begin_cell(at.clone(), window, cx)
+                                                });
+                                            })
+                                            .when(matches!(cell.lit, Lit::Num(_)), |d| {
+                                                d.text_right()
+                                            })
+                                            .child(table_value(cell, theme))
+                                            .into_any_element()
                                     } else {
-                                        sized_cell(div(), &eff_sizes, cix)
+                                        let (path, workspace) =
+                                            (row.path.clone(), self.workspace.clone());
+                                        stand(("base-cell-plain", ix * 4096 + cix))
+                                            .on_click(move |ev, window, cx| {
+                                                cx.stop_propagation();
+                                                let path = path.clone();
+                                                open_path_click(&workspace, path, ev, window, cx)
+                                            })
                                             .text_label()
                                             .truncate()
                                             .text_color(theme.foreground)
@@ -6756,7 +6913,8 @@ impl Render for BaseView {
             rows = rows.child(
                 h_flex()
                     .w_full()
-                    .px_3()
+                    .pl_2()
+                    .pr_4()
                     .py_1p5()
                     .border_t_1()
                     .border_color(theme.border)
@@ -6823,7 +6981,27 @@ impl Render for BaseView {
             ));
         }
 
+        // With nothing to go to, the view still takes the keyboard it is given.
+        let empty = !self.places.any();
+        let called = computed.view_names.get(self.view_ix).cloned();
         v_flex()
+            .id("base-page")
+            .role(Role::Group)
+            .aria_label(called.unwrap_or_default())
+            .when(empty, |page| page.track_focus(&self.places.focus))
+            .when(writable, |page| {
+                page.on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|view, _, window, cx| view.places.press(window, cx)),
+                )
+            })
+            .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+                let here = view.places.focus.is_focused(window);
+                if here && view.places.step(&event.keystroke) {
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
             .size_full()
             // Column drag-resize: track the pointer while a header
             // handle is grabbed, write `columnSize:` on release.
@@ -6947,11 +7125,14 @@ impl Render for BaseView {
             // scrolls horizontally (and vertically) rather than
             // clipping the rightmost column.
             .child(if kanban {
-                gpui_kit::component::scroll::ScrollableElement::overflow_scrollbar(
-                    rows.flex_1().min_h_0(),
-                )
-                .into_any_element()
-            } else if cards || calendar || list || timeline {
+                self.places
+                    .scrolling(rows, ScrollbarAxis::Both)
+                    .into_any_element()
+            } else if cards || list {
+                self.places
+                    .scrolling(rows, ScrollbarAxis::Vertical)
+                    .into_any_element()
+            } else if calendar || timeline {
                 gpui_kit::component::scroll::ScrollableElement::overflow_y_scrollbar(
                     rows.flex_1().min_h_0(),
                 )
@@ -6962,9 +7143,7 @@ impl Render for BaseView {
                 // turned up or down still moves the rows.
                 let chooser = if writable { 28. } else { 0. };
                 let width = table_width(&eff_sizes) + chooser + 24.;
-                let rows = gpui_kit::component::scroll::ScrollableElement::overflow_y_scrollbar(
-                    rows.flex_1().min_h_0(),
-                );
+                let rows = self.places.scrolling(rows, ScrollbarAxis::Vertical);
                 let table = div()
                     .id("base-table")
                     .size_full()
@@ -6988,7 +7167,7 @@ impl Render for BaseView {
                         .overflow_hidden()
                         .child(table),
                     &self.table_scroll,
-                    gpui_kit::component::scroll::ScrollbarAxis::Horizontal,
+                    ScrollbarAxis::Horizontal,
                 )
                 .into_any_element()
             })

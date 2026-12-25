@@ -769,13 +769,21 @@ pub(crate) fn is_read_only(command: &Command) -> bool {
     )
 }
 
+/// `read_bytes` is what the open note was last read from or saved as.
 pub(crate) fn preflight_open_buffer(
     dirty: bool,
     conflicted: bool,
     editor_bytes: &[u8],
+    read_bytes: Option<&[u8]>,
     disk_bytes: &[u8],
 ) -> Result<(), CliError> {
     if dirty || conflicted || editor_bytes != disk_bytes {
+        if read_bytes.is_some_and(|read| read != disk_bytes) {
+            return Err(CliError::new(
+                "The note changed on disk while it was open in Rísta; check it there and try again",
+                "Notatet ble endret på disken mens det var åpent i Rísta; sjekk det der og prøv igjen",
+            ));
+        }
         return Err(CliError::new(
             "The note has unsaved or conflicting edits in Rísta; save or close it before writing",
             "Notatet har ulagrede eller motstridende endringer i Rísta; lagre eller lukk det før du skriver",
@@ -2748,10 +2756,11 @@ mod tests {
 
     #[test]
     fn open_buffer_preflight_rejects_dirty_conflicted_and_unannounced_edits() {
-        assert!(preflight_open_buffer(false, false, b"saved", b"saved").is_ok());
-        assert!(preflight_open_buffer(true, false, b"saved", b"saved").is_err());
-        assert!(preflight_open_buffer(false, true, b"saved", b"saved").is_err());
-        assert!(preflight_open_buffer(false, false, b"pending", b"saved").is_err());
+        let read = Some(b"saved".as_slice());
+        assert!(preflight_open_buffer(false, false, b"saved", read, b"saved").is_ok());
+        assert!(preflight_open_buffer(true, false, b"saved", read, b"saved").is_err());
+        assert!(preflight_open_buffer(false, true, b"saved", read, b"saved").is_err());
+        assert!(preflight_open_buffer(false, false, b"pending", read, b"saved").is_err());
     }
 
     #[test]

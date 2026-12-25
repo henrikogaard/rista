@@ -13,8 +13,9 @@ const TOOL_GAP: f32 = 0.5;
 const WIDE_TAB: f32 = 12.;
 /// The least of a tab that still tells which view it is, in rem.
 const LEAST_TAB: f32 = 5.;
-/// How wide the search field is, in pixels.
-pub(super) const SEARCH: f32 = 150.;
+/// How wide the search field is, in rem, so its hint has room in larger text
+/// and in a font with wide letters.
+pub(super) const SEARCH: f32 = 12.25;
 
 /// The words on the toolbar's buttons.
 pub(super) struct Words {
@@ -98,7 +99,7 @@ impl Widths {
                 0.
             },
             note,
-            tools: SEARCH + filter + note + 2. * TOOL_GAP * rem,
+            tools: (SEARCH + 2. * TOOL_GAP) * rem + filter + note,
         }
     }
 
@@ -184,6 +185,7 @@ pub(super) fn more_views(
         .debug_selector(|| "base-more-views".into())
         .tooltip(lang.text("More views", "Flere visninger"))
         .dropdown_menu(move |menu, _, _| {
+            let menu = menu.accessibility_label(more_label(hidden.len(), lang));
             hidden.iter().fold(menu, |menu, (ix, name, kind)| {
                 let (this, ix) = (this.clone(), *ix);
                 menu.item(

@@ -138,7 +138,6 @@ impl BaseView {
                     .ghost()
                     .small()
                     .icon(assets::IconName::Funnel)
-                    .accessibility_label(word)
                     .map(|button| match icons {
                         true => button.tooltip(word),
                         false => button.label(word),

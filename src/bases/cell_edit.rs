@@ -6,6 +6,7 @@
 //! one column on, Escape leaves the note as it was.
 
 use super::*;
+use crate::accessibility::{arrows_came_to, back_to_field};
 use crate::date_field::{DateField, DayPicked};
 use crate::properties::{PropertyControl, Written};
 use crate::workspace_design::Metrics;
@@ -90,6 +91,8 @@ impl CellAt {
 
 pub(super) struct CellEdit {
     at: CellAt,
+    /// What a screen reader calls the field: the property, and whose it is.
+    name: SharedString,
     kind: CellKind,
     /// The value the note had when the field opened, and as text.
     was: Written,
@@ -583,7 +586,11 @@ impl BaseView {
     /// A click on a cell: a yes-or-no value flips, anything else gets the
     /// field. A cell left open is written first.
     pub(super) fn begin_cell(&mut self, at: CellAt, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_cell(at, true, window, cx);
+        self.cell_by_keys = self.places.focus.is_focused(window);
+        self.places.go_to(Place::Cell(at.path.clone(), at.col));
+        if !self.open_cell(at, true, window, cx) && !self.caret_beside(cx) {
+            self.places.focus.focus(window, cx);
+        }
     }
 
     /// Gives a cell the field. `false` when it gets none: a yes-or-no value,
@@ -667,11 +674,13 @@ impl BaseView {
             }
             _ => Vec::new(),
         };
+        let language = workspace.read(cx).language();
+        let name = self.field_name(&at, language, cx);
         let (mut day, mut day_subs) = (None, Vec::new());
         if kind == CellKind::Date {
-            let language = workspace.read(cx).language();
             let today = chrono::Local::now().date_naive();
-            let field = cx.new(|cx| DateField::new(today, language, window, cx));
+            let field =
+                cx.new(|cx| DateField::new(today, language, window, cx).named(name.clone()));
             if let Some(was) = day_of(&raw) {
                 field.update(cx, |field, cx| field.set_date(was, window, cx));
             }
@@ -692,8 +701,11 @@ impl BaseView {
             // What the field holds is what "unchanged" is measured against.
             raw = self.cell_input.read(cx).value().to_string();
         }
+        // The arrows go on from here when the field closes.
+        self.places.go_to(Place::Cell(at.path.clone(), at.col));
         self.cell_edit = Some(CellEdit {
             at,
+            name,
             kind,
             was: value,
             raw,
@@ -706,6 +718,18 @@ impl BaseView {
         workspace.update(cx, |ws, _| ws.base_cell = Some(cell));
         cx.notify();
         true
+    }
+
+    /// Return goes on to the field of the next row, so the name says whose
+    /// value it is, as that of the closed cell does.
+    fn field_name(&mut self, at: &CellAt, lang: Language, cx: &mut Context<Self>) -> SharedString {
+        let computed = self.computed(cx);
+        let row = computed.rows.iter().find(|row| row.path == at.path);
+        let title = row.map_or_else(
+            || stem_of(&at.path.to_string_lossy()),
+            |row| row_title(&computed, row),
+        );
+        format!("{} {} · {title}", lang.text("Edit", "Rediger"), at.prop).into()
     }
 
     /// A click on a value that is changed in the note says why, and opens it.
@@ -837,8 +861,8 @@ impl BaseView {
         cx.notify();
     }
 
-    /// Writes the open cell and moves on, or hands the keys back to the
-    /// workspace when there is nowhere to go.
+    /// Writes the open cell and moves on, or gives the keys back when there is
+    /// nowhere to go.
     pub(super) fn leave_cell(&mut self, step: Step, window: &mut Window, cx: &mut Context<Self>) {
         let from = self.cell_edit.as_ref().map(|edit| edit.at.clone());
         let grid = self.cell_grid.take();
@@ -853,7 +877,7 @@ impl BaseView {
             to = next(&at);
         }
         if written {
-            self.focus_workspace(window, cx);
+            self.give_back_keys(window, cx);
         } else if let Some(workspace) = self.workspace.upgrade() {
             // Not in the note: the next keys can still be meant for the cell.
             workspace.update(cx, |ws, cx| ws.rest_keyboard(window, cx));
@@ -864,15 +888,24 @@ impl BaseView {
     pub(super) fn cancel_cell(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.cell_edit.take().is_some() {
             self.cell_grid = None;
-            self.focus_workspace(window, cx);
+            self.give_back_keys(window, cx);
             cx.notify();
         }
     }
 
-    fn focus_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(workspace) = self.workspace.upgrade() {
+    /// To the arrows in the table when the cell was opened there, else to the
+    /// caret in the note around it. A note without one would take the next
+    /// letter on its first line, so the arrows have it then too.
+    fn give_back_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.cell_by_keys || !self.caret_beside(cx) {
+            self.places.focus.focus(window, cx);
+        } else if let Some(workspace) = self.workspace.upgrade() {
             workspace.update(cx, |ws, cx| ws.refocus(window, cx));
         }
+    }
+
+    fn caret_beside(&self, cx: &App) -> bool {
+        (self.workspace.upgrade()).is_some_and(|ws| ws.read(cx).has_caret(cx))
     }
 
     fn offered(&self, cx: &App) -> Vec<String> {
@@ -887,6 +920,9 @@ impl BaseView {
     /// goes a row down. Text that names no day keeps the date field open.
     fn cell_enter(&mut self, shift: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.cell_text(cx).is_none() {
+            if let Some(day) = self.cell_edit.as_ref().and_then(|edit| edit.day.clone()) {
+                day.update(cx, |day, cx| day.refuse(cx));
+            }
             return;
         }
         let chosen = self
@@ -921,7 +957,7 @@ impl BaseView {
 
     /// Moves along the offered values. `false` when there are none, so the
     /// key does what it does in a field.
-    fn move_choice(&mut self, down: bool, cx: &mut Context<Self>) -> bool {
+    fn move_choice(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let count = self.offered(cx).len();
         let Some(edit) = &mut self.cell_edit else {
             return false;
@@ -937,6 +973,13 @@ impl BaseView {
             // Past either end the field has the keys again.
             _ => None,
         };
+        match edit.chosen {
+            Some(ix) => {
+                let row = ["base-cell-popup".into(), ("base-cell-choice", ix).into()];
+                arrows_came_to("base-cell-field", row, window, cx);
+            }
+            None => back_to_field(window, cx),
+        }
         cx.notify();
         true
     }
@@ -953,7 +996,6 @@ impl BaseView {
         &self,
         sizes: &[Option<f32>],
         col: usize,
-        lang: Language,
         cx: &Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
@@ -963,10 +1005,6 @@ impl BaseView {
         };
         let offered = self.offered(cx);
         let chosen = edit.chosen;
-        let label = lang.pick(
-            format!("Edit {}", edit.at.prop),
-            format!("Rediger {}", edit.at.prop),
-        );
         let popup = if let Some(day) = &edit.day {
             Some(
                 div()
@@ -1036,13 +1074,13 @@ impl BaseView {
                 cx.stop_propagation();
                 this.cancel_cell(window, cx);
             }))
-            .capture_action::<input::MoveUp>(cx.listener(|this, _, _, cx| {
-                if this.move_choice(false, cx) {
+            .capture_action::<input::MoveUp>(cx.listener(|this, _, window, cx| {
+                if this.move_choice(false, window, cx) {
                     cx.stop_propagation();
                 }
             }))
-            .capture_action::<input::MoveDown>(cx.listener(|this, _, _, cx| {
-                if this.move_choice(true, cx) {
+            .capture_action::<input::MoveDown>(cx.listener(|this, _, window, cx| {
+                if this.move_choice(true, window, cx) {
                     cx.stop_propagation();
                 }
             }))
@@ -1057,8 +1095,8 @@ impl BaseView {
                     .absolute()
                     .top(px(-4.))
                     .bottom(px(-4.))
-                    .left(px(-9.))
-                    .right(px(3.))
+                    .left(px(-5.))
+                    .right(px(-1.))
                     .items_center()
                     .px_1()
                     .rounded(px(4.))
@@ -1077,7 +1115,7 @@ impl BaseView {
                         ),
                         None => field.child(
                             Input::new(&self.cell_input)
-                                .aria_label(label)
+                                .aria_label(edit.name.clone())
                                 .xsmall()
                                 .text_size(ui.label)
                                 .appearance(false)

@@ -19,6 +19,7 @@ use crate::accessibility::{ActionExt, IconButtonExt as _};
 use crate::settings::{NoteMetrics, DEFAULT_LINE_HEIGHT};
 use crate::style_snippets::Typography;
 use crate::workspace_design::TypeScale as _;
+use gpui_kit::base::text::NestedMarkdown;
 use gpui_kit::base::StyledExt;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::DropdownMenu as _;
@@ -30,6 +31,7 @@ use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use markdown::mdast;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 /// Live handles preview plugins need: the vault they query, the workspace
@@ -202,15 +204,17 @@ pub(crate) fn keep_click(window: &mut Window, cx: &mut App) {
     cx.stop_propagation();
 }
 
+/// The Markdown inside a block. A screen reader has its text from the block's
+/// plugin, as a part of the page.
 pub fn styled_text_view(
     id: impl Into<ElementId>,
     markdown: impl Into<SharedString>,
     ctx: Option<&PreviewCtx>,
     cx: &App,
 ) -> gpui_kit::base::TextView {
+    let view = gpui_kit::base::TextView::markdown(id, markdown).accessible(false);
     if let Some(ctx) = ctx {
-        gpui_kit::base::TextView::markdown(id, markdown)
-            .style(text_style(ctx, cx))
+        view.style(text_style(ctx, cx))
             .map(|view| ctx.style.typography.spaced(view))
             .selectable(!ctx.live_mode)
             .on_link_click(follow_link(&ctx.workspace))
@@ -224,8 +228,16 @@ pub fn styled_text_view(
                 view.line_height(relative(line_height))
             })
     } else {
-        gpui_kit::base::TextView::markdown(id, markdown)
+        view
     }
+}
+
+/// Where a custom block stands in its text. What is drawn inside it is named
+/// by its place in the block, and a second block of the same kind would share
+/// its state and be left out of what a screen reader is given.
+fn own_id(node: &MarkdownNode) -> ElementId {
+    let start = node.source_range().map_or(0, |range| range.start);
+    ElementId::NamedInteger(node.name().to_owned().into(), start as u64)
 }
 
 /// Markdown extensions Rísta renders with. `doc_anchored` is true only
@@ -299,8 +311,12 @@ pub fn extensions(
                 folds: folds.clone(),
                 block: false,
             })
-            // Ordinary lists use our renderer only while a custom gap is set.
-            .parser_revision(u64::from(ctx.style.typography.list_spacing.is_some()))
+            // Ordinary lists use our renderer only while a custom gap is set,
+            // and hidden properties have no text.
+            .parser_revision(
+                u64::from(ctx.style.typography.list_spacing.is_some())
+                    | u64::from(hides_properties(Some(ctx))) << 1,
+            )
             .plugin(TaskListPlugin {
                 ctx: Some(ctx.clone()),
                 folds: folds.clone(),
@@ -911,6 +927,12 @@ mod navigation_tests {
         ] {
             assert_eq!(rendered(cell), rendered(elsewhere), "{cell}");
         }
+        let row = r"| [[Plan\|The plan]] | [[Plan#Next\|then]] |";
+        let marks = Default::default();
+        assert_eq!(
+            super::preprocess(row, Path::new("/v/n.md"), None, &|_| None, &marks),
+            "| [The plan](wiki:Plan) | [then](wiki:Plan#Next) |"
+        );
         // The bar stays in the address of a note, where the table reads it.
         assert_eq!(rendered(r"Plan\|200"), r"![](<transclude:Plan\|200>)");
     }
@@ -1322,12 +1344,10 @@ mod navigation_tests {
 
     #[test]
     fn colored_highlights_use_the_theme_color_and_hide_the_emoji() {
-        let theme = gpui_kit::component::theme::ThemeColor {
-            red: gpui_kit::rgb(0xff0000).into(),
-            yellow: gpui_kit::rgb(0xffff00).into(),
-            warning: gpui_kit::rgb(0x00ff00).into(),
-            ..Default::default()
-        };
+        let mut theme = gpui_kit::component::theme::ThemeColor::default();
+        theme.red = gpui_kit::rgb(0xff0000).into();
+        theme.yellow = gpui_kit::rgb(0xffff00).into();
+        theme.warning = gpui_kit::rgb(0x00ff00).into();
         let marks = super::MarkColors::from_theme(&theme);
         let render =
             |src: &str| super::preprocess(src, Path::new("/v/n.md"), None, &|_| None, &marks);
@@ -1459,7 +1479,8 @@ fn rewrite_line(
             if let Some(end) = line[i..].find("]]") {
                 let inner = line[i + 2..i + end].trim();
                 let (target, label) = match inner.split_once('|') {
-                    Some((t, l)) => (t.trim(), l.trim()),
+                    // In a table the bar is written `\|`.
+                    Some((t, l)) => (t.strip_suffix('\\').unwrap_or(t).trim(), l.trim()),
                     None => (inner, inner),
                 };
                 // `#anchor` stays on the target so the click can jump to
@@ -2042,6 +2063,21 @@ impl MarkdownPlugin for NoteIconPlugin {
     }
 }
 
+/// What a picture is called where it cannot be seen: its own words, without a
+/// size written after them, or the name of its file.
+fn picture_name(alt: &str, url: &str) -> String {
+    let words = match alt.rsplit_once('|') {
+        Some((words, size)) if parse_size_suffix(size).is_some() => words,
+        _ if parse_size_suffix(alt).is_some() => "",
+        _ => alt,
+    };
+    if words.trim().is_empty() {
+        let name = image_file(url).map(|path| crate::native_path::name(&path));
+        return name.unwrap_or_else(|| url.to_owned());
+    }
+    words.trim().to_owned()
+}
+
 impl MarkdownPlugin for LocalImagePlugin {
     fn name(&self) -> &str {
         "local-image"
@@ -2075,6 +2111,7 @@ impl MarkdownPlugin for LocalImagePlugin {
                     size,
                 },
             )
+            .text(picture_name(&image.alt, &image.url))
             .markdown(context.node_source(node).unwrap_or_default().to_string()),
         )
     }
@@ -2352,6 +2389,12 @@ struct PropertiesPlugin {
     ctx: Option<PreviewCtx>,
 }
 
+fn hides_properties(ctx: Option<&PreviewCtx>) -> bool {
+    ctx.is_some_and(|ctx| {
+        ctx.properties_visibility == crate::settings::PropertiesVisibility::Hidden
+    })
+}
+
 impl MarkdownPlugin for PropertiesPlugin {
     fn is_block(&self) -> bool {
         true
@@ -2366,9 +2409,16 @@ impl MarkdownPlugin for PropertiesPlugin {
             return None;
         };
         let entries = prop_entries(&yaml.value);
+        // What a screen reader reads, and a selection copies.
+        let text = if hides_properties(self.ctx.as_ref()) {
+            String::new()
+        } else {
+            let lines = entries.iter().map(|(k, _, v, ..)| format!("{k}: {v}"));
+            lines.collect::<Vec<_>>().join("\n")
+        };
         Some(
             MarkdownNode::new("properties", (entries, PROPERTIES_FOLD))
-                .text("properties")
+                .text(text)
                 .markdown(yaml.value.clone()),
         )
     }
@@ -2500,7 +2550,7 @@ impl MarkdownPlugin for PropertiesPlugin {
                                                 return;
                                             };
                                             workspace.update(cx, |workspace, cx| {
-                                                if ev.modifiers().secondary() {
+                                                if ev.modifiers().secondary(cx) {
                                                     workspace
                                                         .open_wikilink_new_tab(&target, window, cx);
                                                 } else {
@@ -2754,9 +2804,8 @@ impl MarkdownPlugin for PropertiesPlugin {
                 h_flex()
                     .id(("properties-header", key))
                     .debug_selector(|| "properties-header".into())
-                    .named_action(language.text("Properties", "Egenskaper"), theme.ring)
+                    .named_fold(language.text("Properties", "Egenskaper"), true, cx)
                     .ring_inside(theme.ring)
-                    .aria_expanded(true)
                     .aria_value(entries.len().to_string())
                     .w_full()
                     .min_h(ui.row)
@@ -3038,7 +3087,7 @@ impl PropertiesPlugin {
                         };
                         if let Some(target) = &tag.link {
                             ws.update(cx, |ws, cx| {
-                                if event.modifiers().secondary() {
+                                if event.modifiers().secondary(cx) {
                                     ws.open_wikilink_new_tab(target, window, cx);
                                 } else {
                                     ws.open_wikilink(target, window, cx);
@@ -3078,9 +3127,8 @@ impl PropertiesPlugin {
                         // The expanded card's header, so keyboard focus survives.
                         .id(("properties-header", key))
                         .debug_selector(|| "properties-header".into())
-                        .named_action(label, theme.ring)
+                        .named_fold(label, false, cx)
                         .ring_inside(theme.ring)
-                        .aria_expanded(false)
                         .aria_value(entries.len().to_string())
                         .min_w(px(24.))
                         .flex_none()
@@ -3235,6 +3283,7 @@ struct Callout {
     title: String,
     /// Inner markdown, `>` markers already stripped.
     body: String,
+    body_text: NestedMarkdown,
     /// Source offset — fold-state key.
     key: usize,
     /// `+`/`-` marker present (`> [!note]-`): the callout is collapsible.
@@ -3252,6 +3301,12 @@ pub struct CalloutPlugin {
 impl CalloutPlugin {
     pub fn new(folds: CalloutFolds, ctx: Option<PreviewCtx>) -> Self {
         Self { folds, ctx }
+    }
+
+    fn is_folded(&self, callout: &Callout) -> bool {
+        callout
+            .foldable
+            .is_some_and(|default| self.folds.is_folded(callout.key, default))
     }
 }
 
@@ -3274,8 +3329,8 @@ impl MarkdownPlugin for CalloutPlugin {
             .position()
             .map(|position| position.start.offset)
             .unwrap_or_default();
-        let text = if callout.title.is_empty() {
-            callout.kind.clone()
+        let text = if callout.title == titleize(&callout.kind) {
+            callout.title.clone()
         } else {
             format!("{} — {}", callout.kind, callout.title)
         };
@@ -3286,20 +3341,34 @@ impl MarkdownPlugin for CalloutPlugin {
         )
     }
 
+    fn accessible_text(
+        &self,
+        node: &MarkdownNode,
+        extensions: &MarkdownExtensions,
+        cx: &App,
+    ) -> Option<SharedString> {
+        let callout = node.data::<Callout>()?;
+        let mut text = node.as_text().to_owned();
+        if !self.is_folded(callout) {
+            text.push('\n');
+            text.push_str(&callout.body_text.read(&callout.body, extensions, cx));
+        }
+        Some(text.into())
+    }
+
     fn render(&self, node: &MarkdownNode, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let callout = node.data::<Callout>().expect("callout node data");
         let accent = callout_accent(&callout.kind, self.ctx.as_ref(), cx);
         let foreground = semantic_color("foreground", self.ctx.as_ref(), cx);
         let body_size = note_metrics(self.ctx.as_ref(), cx).size;
-        let folded = callout
-            .foldable
-            .is_some_and(|default| self.folds.is_folded(callout.key, default));
+        let folded = self.is_folded(callout);
 
         let folds = self.folds.clone();
         let key = callout.key;
         let default_fold = callout.foldable.unwrap_or_default();
         let mut header = h_flex()
             .id(("callout-header", key))
+            .debug_selector(|| "callout-header".into())
             .w_full()
             .px_4()
             .pt_3()
@@ -3344,6 +3413,7 @@ impl MarkdownPlugin for CalloutPlugin {
             );
 
         v_flex()
+            .id(own_id(node))
             .w_full()
             .rounded(px(8.))
             .bg(callout_fill(accent, cx))
@@ -3427,6 +3497,7 @@ fn parse_callout(source: &str) -> Option<Callout> {
         kind,
         title,
         body,
+        body_text: NestedMarkdown::default(),
         key: 0,
         foldable,
     })
@@ -3875,13 +3946,16 @@ impl MarkdownPlugin for BaseEmbedPlugin {
         if !matches!(language.as_str(), "base" | "dataview" | "dataviewjs") {
             return None;
         }
-        Some(MarkdownNode::new(
-            "base-embed",
-            BaseEmbed {
-                language,
-                spec: code.value.clone(),
-            },
-        ))
+        Some(
+            MarkdownNode::new(
+                "base-embed",
+                BaseEmbed {
+                    language,
+                    spec: code.value.clone(),
+                },
+            )
+            .accessibility_label("Database"),
+        )
     }
 
     fn render(&self, node: &MarkdownNode, window: &mut Window, cx: &mut App) -> impl IntoElement {
@@ -3980,14 +4054,13 @@ impl MarkdownPlugin for PdfEmbedPlugin {
     }
 
     fn parse(&self, node: &mdast::Node, cx: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
-        Some(MarkdownNode::new(
-            self.name(),
-            if self.block {
-                PdfEmbed::parse_block(node, cx.offset())?
-            } else {
-                PdfEmbed::parse(node, cx.offset())?
-            },
-        ))
+        let embed = if self.block {
+            PdfEmbed::parse_block(node, cx.offset())?
+        } else {
+            PdfEmbed::parse(node, cx.offset())?
+        };
+        let name = embed.target.file.clone();
+        Some(MarkdownNode::new(self.name(), embed).accessibility_label(name))
     }
 
     fn render(&self, node: &MarkdownNode, window: &mut Window, cx: &mut App) -> impl IntoElement {
@@ -4147,10 +4220,9 @@ impl MarkdownPlugin for CanvasEmbedPlugin {
     }
 
     fn parse(&self, node: &mdast::Node, _cx: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
-        Some(MarkdownNode::new(
-            self.name(),
-            FileEmbed::parse(node, "rista-canvas", self.block)?,
-        ))
+        let embed = FileEmbed::parse(node, "rista-canvas", self.block)?;
+        let name = embed.target.clone();
+        Some(MarkdownNode::new(self.name(), embed).accessibility_label(name))
     }
 
     fn render(&self, node: &MarkdownNode, _window: &mut Window, cx: &mut App) -> impl IntoElement {
@@ -4272,10 +4344,9 @@ impl MarkdownPlugin for MediaEmbedPlugin {
     }
 
     fn parse(&self, node: &mdast::Node, _cx: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
-        Some(MarkdownNode::new(
-            self.name(),
-            FileEmbed::parse(node, "rista-media", self.block)?,
-        ))
+        let embed = FileEmbed::parse(node, "rista-media", self.block)?;
+        let name = embed.target.clone();
+        Some(MarkdownNode::new(self.name(), embed).accessibility_label(name))
     }
 
     fn render(&self, node: &MarkdownNode, _window: &mut Window, cx: &mut App) -> impl IntoElement {
@@ -4375,12 +4446,9 @@ impl MarkdownPlugin for QueryEmbedPlugin {
         if code.lang.as_deref() != Some("query") {
             return None;
         }
-        Some(MarkdownNode::new(
-            "query-embed",
-            QueryEmbed {
-                query: code.value.clone(),
-            },
-        ))
+        let query = code.value.clone();
+        let name = format!("{}: {query}", self.ctx.language.text("query", "spørring"));
+        Some(MarkdownNode::new("query-embed", QueryEmbed { query }).accessibility_label(name))
     }
 
     fn render(&self, node: &MarkdownNode, _window: &mut Window, cx: &mut App) -> impl IntoElement {
@@ -4419,7 +4487,7 @@ impl MarkdownPlugin for QueryEmbedPlugin {
 // ------------------------------------------------------------------
 
 struct ColumnBlock {
-    body: String,
+    columns: Vec<(String, NestedMarkdown)>,
 }
 
 struct ColumnBlockPlugin {
@@ -4443,25 +4511,40 @@ impl MarkdownPlugin for ColumnBlockPlugin {
         if code.lang.as_deref() != Some("columns") {
             return None;
         }
-        Some(MarkdownNode::new(
-            "column-block",
-            ColumnBlock {
-                body: code.value.clone(),
-            },
-        ))
+        let columns = code.value.split(":::colsep:::");
+        let columns = columns
+            .map(|column| (column.trim_matches('\n').to_owned(), Default::default()))
+            .collect();
+        Some(MarkdownNode::new("column-block", ColumnBlock { columns }))
+    }
+
+    fn accessible_text(
+        &self,
+        node: &MarkdownNode,
+        extensions: &MarkdownExtensions,
+        cx: &App,
+    ) -> Option<SharedString> {
+        let block = node.data::<ColumnBlock>()?;
+        let columns = block.columns.iter();
+        let columns = columns.map(|(column, text)| text.read(column, extensions, cx));
+        Some(columns.collect::<Vec<_>>().join("\n").into())
     }
 
     fn render(&self, node: &MarkdownNode, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let block = node.data::<ColumnBlock>().expect("column-block node data");
-        let mut row = h_flex().w_full().items_start().gap_4().my_2();
-        for (ix, segment) in block.body.split(":::colsep:::").enumerate() {
+        let mut row = h_flex()
+            .id(own_id(node))
+            .w_full()
+            .items_start()
+            .gap_4()
+            .my_2();
+        for (ix, (segment, _)) in block.columns.iter().enumerate() {
             let nested = self.ctx.clone();
-            let segment = segment.trim_matches('\n').to_string();
             row = row.child(
                 div().flex_1().min_w_0().child(
                     styled_text_view(
                         SharedString::from(format!("column-{ix}")),
-                        segment,
+                        segment.clone(),
                         Some(&nested),
                         cx,
                     )
@@ -4489,6 +4572,7 @@ impl MarkdownPlugin for ColumnBlockPlugin {
 struct EditableCell {
     /// Transformed source of the cell's content — nested-rendered.
     display: String,
+    text: NestedMarkdown,
     /// 1-based source line of the cell's row.
     line: usize,
     /// Cell index within its row.
@@ -4505,9 +4589,27 @@ struct EditableTable {
     end: usize,
     /// Column count (header cells).
     cols: usize,
+    /// The header row as plain text, which names the cells under it.
+    headings: Vec<String>,
     /// GFM column alignment from the `---` separator row.
     align: Vec<mdast::AlignKind>,
     columns: Vec<TableColumn>,
+}
+
+impl EditableTable {
+    /// What a cell is called while it is a field. Rows count as their
+    /// handles do, with the headings as the first.
+    fn cell_name(&self, row: usize, col: usize, language: crate::settings::Language) -> String {
+        let heading = self.headings.get(col).map(|text| text.trim());
+        let heading = heading
+            .filter(|text| !text.is_empty())
+            .unwrap_or(language.text("Cell", "Celle"));
+        let row = row + 1;
+        language.pick(
+            format!("{heading}, row {row}"),
+            format!("{heading}, rad {row}"),
+        )
+    }
 }
 
 /// Sizes in characters. Short columns such as dates and counts give their
@@ -4582,7 +4684,12 @@ impl MarkdownPlugin for TablePlugin {
                             .unwrap_or(raw)
                             .trim()
                             .to_string();
-                        Some(EditableCell { display, line, col })
+                        Some(EditableCell {
+                            display,
+                            text: NestedMarkdown::default(),
+                            line,
+                            col,
+                        })
                     })
                     .collect()
             })
@@ -4618,8 +4725,23 @@ impl MarkdownPlugin for TablePlugin {
                 cols,
                 align: table.align.clone(),
                 columns: table_columns(&text),
+                headings: text.into_iter().next().unwrap_or_default(),
             },
         ))
+    }
+
+    fn accessible_text(
+        &self,
+        node: &MarkdownNode,
+        extensions: &MarkdownExtensions,
+        cx: &App,
+    ) -> Option<SharedString> {
+        let table = node.data::<EditableTable>()?;
+        let mut text = String::new();
+        for cell in table.rows.iter().flatten() {
+            let _ = writeln!(text, "{}", cell.text.read(&cell.display, extensions, cx));
+        }
+        Some(text.into())
     }
 
     fn render(&self, node: &MarkdownNode, window: &mut Window, cx: &mut App) -> impl IntoElement {
@@ -4670,6 +4792,7 @@ impl MarkdownPlugin for TablePlugin {
         let blank: Vec<EditableCell> = (0..cols)
             .map(|col| EditableCell {
                 display: String::new(),
+                text: NestedMarkdown::default(),
                 line: 0,
                 col,
             })
@@ -4906,7 +5029,7 @@ impl MarkdownPlugin for TablePlugin {
                                     .on_click(|_, _, cx| cx.stop_propagation())
                                     .child(
                                         Input::new(&field)
-                                            .aria_label(language.text("Cell", "Celle"))
+                                            .aria_label(table.cell_name(rix, cix, language))
                                             .xsmall()
                                             .text_size(px(em))
                                             // The field's own line is as high
@@ -4974,6 +5097,7 @@ impl MarkdownPlugin for TablePlugin {
                 })
         };
         div()
+            .id(own_id(node))
             .relative()
             .w_full()
             .group(TABLE_GROUP)
@@ -5106,6 +5230,25 @@ struct Transclude {
     target: String,
     /// `|height` suffix on `.base` embeds — pixel height of the frame.
     height: Option<f32>,
+    read: std::sync::Mutex<Option<ReadEmbed>>,
+}
+
+/// What a screen reader has read of an embed, kept until its file is another.
+struct ReadEmbed {
+    /// The index of the vault when the file was last looked at.
+    epoch: u64,
+    file: Option<(PathBuf, crate::vault::ContentStamp)>,
+    text: EmbedText,
+}
+
+enum EmbedText {
+    Name(SharedString),
+    Note {
+        content: String,
+        text: NestedMarkdown,
+        /// Made once for a note, and not for each frame.
+        extensions: Box<MarkdownExtensions>,
+    },
 }
 
 impl Transclude {
@@ -5130,7 +5273,24 @@ impl Transclude {
             Some((t, h)) => (t.to_string(), h.parse::<f32>().ok()),
             None => (target.to_string(), None),
         };
-        Some(Self { target, height })
+        Some(Self {
+            target,
+            height,
+            read: Default::default(),
+        })
+    }
+
+    /// The part of a note that the link names: a section, a block, or all of
+    /// it without its properties.
+    fn content(&self, note: &str) -> Option<String> {
+        let start = crate::properties::frontmatter_span(note).map_or(0, |span| span.end);
+        let text = &note[start..];
+        match self.target.split_once('#') {
+            // A missing anchor renders the link fallback rather than the
+            // whole note.
+            Some((_, anchor)) => slice_section(text, anchor),
+            None => Some(text.to_owned()),
+        }
     }
 }
 
@@ -5141,6 +5301,49 @@ struct TranscludePlugin {
 }
 
 impl TranscludePlugin {
+    fn resolve(&self, target: &str, cx: &App) -> Option<PathBuf> {
+        let vault = self.ctx.vault.read(cx);
+        let source = self.ctx.doc_path.as_deref();
+        source
+            .and_then(|source| vault.resolve_wikilink_from(target, source))
+            .or_else(|| vault.resolve_wikilink(target))
+    }
+
+    /// The context of a note embedded in this one. `this` inside its own
+    /// embeds is the embedded file, not the page hosting it.
+    fn inside(&self, path: Option<PathBuf>) -> PreviewCtx {
+        PreviewCtx {
+            depth: self.ctx.depth + 1,
+            line_offset: 0,
+            doc_path: path,
+            ..self.ctx.clone()
+        }
+    }
+
+    /// The text of an embed whose file is at `path`.
+    fn read(&self, embed: &Transclude, path: Option<&Path>) -> EmbedText {
+        let note = match path {
+            Some(path) if crate::app::is_base(path) => {
+                let name = format!("Database: {}", crate::native_path::name(path));
+                return EmbedText::Name(name.into());
+            }
+            Some(path) if self.ctx.depth < TRANSCLUDE_MAX_DEPTH => {
+                std::fs::read_to_string(path).ok()
+            }
+            _ => None,
+        };
+        // Else the link is shown.
+        let Some(content) = note.and_then(|note| embed.content(&note)) else {
+            return EmbedText::Name(embed.target.clone().into());
+        };
+        let inside = self.inside(path.map(Path::to_owned));
+        EmbedText::Note {
+            content,
+            text: NestedMarkdown::default(),
+            extensions: Box::new(extensions(&self.folds, Some(&inside), false)),
+        }
+    }
+
     fn names_a_lost_picture(&self, target: &str, cx: &App) -> bool {
         let (note, section) = target.split_once('#').unwrap_or_default();
         let file = target.rsplit('/').next().unwrap_or(target);
@@ -5171,20 +5374,41 @@ impl MarkdownPlugin for TranscludePlugin {
         ))
     }
 
+    fn accessible_text(
+        &self,
+        node: &MarkdownNode,
+        _extensions: &MarkdownExtensions,
+        cx: &App,
+    ) -> Option<SharedString> {
+        let embed = node.data::<Transclude>()?;
+        let epoch = self.ctx.vault.read(cx).index_epoch();
+        let mut kept = embed.read.lock().ok()?;
+        // Also an embed out of sight is read for each frame. Its file is only
+        // looked for again when the vault has heard of a change.
+        if kept.as_ref().is_none_or(|kept| kept.epoch != epoch) {
+            let file = self
+                .resolve(&embed.target, cx)
+                .and_then(|path| crate::vault::content_stamp(&path).map(|stamp| (path, stamp)));
+            let text = match kept.take() {
+                Some(kept) if kept.file == file => kept.text,
+                _ => self.read(embed, file.as_ref().map(|(path, _)| path.as_path())),
+            };
+            *kept = Some(ReadEmbed { epoch, file, text });
+        }
+        match &kept.as_ref()?.text {
+            EmbedText::Name(name) => Some(name.clone()),
+            EmbedText::Note {
+                content,
+                text,
+                extensions,
+            } => Some(text.read(content, extensions, cx)),
+        }
+    }
+
     fn render(&self, node: &MarkdownNode, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let embed = node.data::<Transclude>().expect("transclude node data");
         let theme = cx.theme().clone();
-        let resolved = self
-            .ctx
-            .doc_path
-            .as_deref()
-            .and_then(|source| {
-                self.ctx
-                    .vault
-                    .read(cx)
-                    .resolve_wikilink_from(&embed.target, source)
-            })
-            .or_else(|| self.ctx.vault.read(cx).resolve_wikilink(&embed.target));
+        let resolved = self.resolve(&embed.target, cx);
         let anchor = embed.target.split_once('#').map(|(_, a)| a.to_string());
         // `![[db.base]]` embeds the live base view —
         // key by target (including the anchor) so equal YAML in different files stays independent.
@@ -5227,6 +5451,7 @@ impl MarkdownPlugin for TranscludePlugin {
                     }
                 };
                 return div()
+                    .id(own_id(node))
                     .w_full()
                     .h(px(embed.height.unwrap_or(320.).clamp(80., 4000.)))
                     .my_2()
@@ -5245,24 +5470,11 @@ impl MarkdownPlugin for TranscludePlugin {
             .as_deref()
             .map(crate::properties::frontmatter_cssclasses)
             .unwrap_or_default();
-        let content = source
-            .map(|text| match crate::properties::frontmatter_span(&text) {
-                Some(span) => text[span.end..].to_string(),
-                None => text,
-            })
-            .and_then(|text| match anchor.as_deref() {
-                // `![[note#heading]]` / `![[note#^block]]` embed only
-                // that section or block; a missing anchor renders the
-                // link fallback rather than the whole note.
-                Some(a) => slice_section(&text, a),
-                None => Some(text),
-            });
+        let content = source.and_then(|note| embed.content(&note));
 
         match (self.ctx.depth < TRANSCLUDE_MAX_DEPTH, content) {
             (true, Some(content)) => {
-                let mut nested = self.ctx.clone();
-                nested.depth += 1;
-                nested.line_offset = 0;
+                let mut nested = self.inside(resolved.clone());
                 let (size, leading) = (
                     self.ctx.style.typography.body_size,
                     self.ctx.style.typography.line_height,
@@ -5283,10 +5495,8 @@ impl MarkdownPlugin for TranscludePlugin {
                 let typography = &mut std::sync::Arc::make_mut(&mut nested.style).typography;
                 typography.body_size = typography.body_size.or(size);
                 typography.line_height = typography.line_height.or(leading);
-                // `this` inside the transcluded note's embeds is the
-                // transcluded file, not the page hosting it.
-                nested.doc_path = resolved.clone();
                 div()
+                    .id(own_id(node))
                     .w_full()
                     .my_2()
                     .border_l_2() // Markdown content rule for an embedded quotation.
@@ -5302,8 +5512,7 @@ impl MarkdownPlugin for TranscludePlugin {
             // note, it is the picture that was not found.
             _ if resolved.is_none() && self.names_a_lost_picture(&embed.target, cx) => {
                 let link = missing_link(&file_stem(&embed.target), false, &embed.target);
-                let id = SharedString::from(format!("missing-{}", embed.target));
-                styled_text_view(id, link, Some(&self.ctx), cx).into_any_element()
+                styled_text_view(own_id(node), link, Some(&self.ctx), cx).into_any_element()
             }
             _ => {
                 // Unresolved, empty, or too deep — fall back to the link form.
@@ -5319,7 +5528,7 @@ impl MarkdownPlugin for TranscludePlugin {
                         keep_click(window, cx);
                         let target = target.clone();
                         let _ = workspace.update(cx, |ws, cx| {
-                            if ev.modifiers().secondary() {
+                            if ev.modifiers().secondary(cx) {
                                 ws.open_wikilink_new_tab(&target, window, cx)
                             } else {
                                 ws.open_wikilink(&target, window, cx)
@@ -5522,7 +5731,7 @@ impl MarkdownPlugin for WikiLinkPlugin {
                     ws.open_wikilink_from(
                         &target,
                         source_path.as_deref(),
-                        ev.modifiers().secondary(),
+                        ev.modifiers().secondary(cx),
                         window,
                         cx,
                     );
@@ -5585,12 +5794,15 @@ impl MarkdownPlugin for MermaidPlugin {
         if code.lang.as_deref() != Some("mermaid") {
             return None;
         }
-        Some(MarkdownNode::new(
-            "mermaid",
-            Mermaid {
-                source: code.value.clone(),
-            },
-        ))
+        Some(
+            MarkdownNode::new(
+                "mermaid",
+                Mermaid {
+                    source: code.value.clone(),
+                },
+            )
+            .accessibility_label(code.value.clone()),
+        )
     }
 
     fn render(&self, node: &MarkdownNode, window: &mut Window, cx: &mut App) -> impl IntoElement {
@@ -5715,12 +5927,15 @@ impl MarkdownPlugin for MathBlockPlugin {
         let mdast::Node::Math(math) = node else {
             return None;
         };
-        Some(MarkdownNode::new(
-            "math-block",
-            Math {
-                source: math.value.clone(),
-            },
-        ))
+        Some(
+            MarkdownNode::new(
+                "math-block",
+                Math {
+                    source: math.value.clone(),
+                },
+            )
+            .text(tex_to_unicode(&math.value)),
+        )
     }
 
     fn render(&self, node: &MarkdownNode, window: &mut Window, cx: &mut App) -> impl IntoElement {
@@ -6182,12 +6397,24 @@ struct TaskItem {
     line: usize,
     /// Item body markdown — list marker and `[ ]` stripped.
     body: String,
+    text: NestedMarkdown,
+    /// How much of `body` is above the lists and other blocks under it.
+    own: usize,
+    name: NestedMarkdown,
 }
 
 struct TaskList {
     start: u32,
     ordered: bool,
     items: Vec<TaskItem>,
+}
+
+impl TaskList {
+    /// The bullet or number of an item without a checkbox.
+    fn marker(&self, ix: usize) -> String {
+        let number = self.ordered.then_some(self.start as u64 + ix as u64);
+        Typography::list_marker(number, 0)
+    }
 }
 
 // node_source starts at the marker. Subsequent lines still include the
@@ -6239,6 +6466,12 @@ fn list_item_body(src: &str, column: usize, task: bool) -> Option<String> {
     Some(body)
 }
 
+/// What a task is called that does not say anything itself.
+pub(crate) fn task_on_line(line: usize, language: crate::settings::Language) -> String {
+    let task = language.text("Task on line", "Oppgave på linje");
+    format!("{task} {line}")
+}
+
 struct TaskListPlugin {
     ctx: Option<PreviewCtx>,
     folds: CalloutFolds,
@@ -6280,10 +6513,18 @@ impl MarkdownPlugin for TaskListPlugin {
             let start = &child.position()?.start;
             let line = start.line;
             let body = list_item_body(src, start.column - 1, item.checked.is_some())?;
+            let under = item.children.get(1).and_then(|under| under.position());
+            let own = under.map_or(body.len(), |under| {
+                let own = body.split_inclusive('\n').take(under.start.line - line);
+                own.map(str::len).sum()
+            });
             items.push(TaskItem {
                 checked: item.checked,
                 line,
                 body,
+                text: NestedMarkdown::default(),
+                own,
+                name: NestedMarkdown::default(),
             });
         }
         Some(
@@ -6299,7 +6540,27 @@ impl MarkdownPlugin for TaskListPlugin {
         )
     }
 
-    fn render(&self, node: &MarkdownNode, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn accessible_text(
+        &self,
+        node: &MarkdownNode,
+        extensions: &MarkdownExtensions,
+        cx: &App,
+    ) -> Option<SharedString> {
+        let list = node.data::<TaskList>()?;
+        let mut text = String::new();
+        for (ix, item) in list.items.iter().enumerate() {
+            let mark = match item.checked {
+                Some(true) => "☑".to_owned(),
+                Some(false) => "☐".to_owned(),
+                None => list.marker(ix),
+            };
+            let item = item.text.read(&item.body, extensions, cx);
+            let _ = writeln!(text, "{mark} {item}");
+        }
+        Some(text.into())
+    }
+
+    fn render(&self, node: &MarkdownNode, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let list = node.data::<TaskList>().expect("task-list node data");
         let theme = cx.theme();
         let typography = self
@@ -6308,9 +6569,12 @@ impl MarkdownPlugin for TaskListPlugin {
             .map(|ctx| ctx.style.typography.clone())
             .unwrap_or_default();
         let metrics = note_metrics(self.ctx.as_ref(), cx);
-        let mut rows = v_flex().w_full().gap(px(typography.item_gap(metrics.size)));
+        let mut rows = v_flex()
+            .id(own_id(node))
+            .w_full()
+            .gap(px(typography.item_gap(metrics.size)));
         for (ix, item) in list.items.iter().enumerate() {
-            let ordinal = list.start as usize + ix;
+            let extensions = extensions(&self.folds, self.ctx.as_ref(), false);
             let marker_el = match item.checked {
                 Some(checked) => {
                     let ctx = self.doc_anchored.then(|| self.ctx.clone()).flatten();
@@ -6321,7 +6585,21 @@ impl MarkdownPlugin for TaskListPlugin {
                         ctx.is_some(),
                         cx,
                     )
-                    .aria_label(item.body.clone());
+                    .when(window.is_a11y_active(), |cb| {
+                        // What is under the task is not a part of its name.
+                        let text = item.name.read(&item.body[..item.own], &extensions, cx);
+                        let text = text.lines().next().unwrap_or_default();
+                        let language = self
+                            .ctx
+                            .as_ref()
+                            .map_or_else(Default::default, |ctx| ctx.language);
+                        cb.aria_label(match &ctx {
+                            _ if !text.trim().is_empty() => text.to_owned(),
+                            Some(ctx) => task_on_line(line + ctx.line_offset, language),
+                            // The line in the note is not known here.
+                            None => language.text("Task", "Oppgave").to_owned(),
+                        })
+                    });
                     if let Some(ctx) = ctx {
                         let actual_line = line + ctx.line_offset;
                         cb = cb.on_click(move |_, window, cx| {
@@ -6334,39 +6612,37 @@ impl MarkdownPlugin for TaskListPlugin {
                     Typography::item_check(metrics, cb)
                 }
                 None => {
-                    let marker = Typography::list_marker(list.ordered.then_some(ordinal as u64), 0);
-                    Typography::item_marker(metrics.size, marker, theme.muted_foreground)
+                    Typography::item_marker(metrics.size, list.marker(ix), theme.muted_foreground)
                 }
             };
-            rows =
-                rows.child(
-                    h_flex().w_full().items_start().child(marker_el).child(
-                        div().flex_1().min_w_0().child(
-                            styled_text_view(
-                                ("task-item", ix),
-                                item.body.clone(),
-                                self.ctx.as_ref(),
-                                cx,
-                            )
-                            .when_some(self.ctx.as_ref(), |view, ctx| {
-                                let mut style = if item.checked == Some(true) {
-                                    done_style(ctx, cx)
-                                } else {
-                                    text_style(ctx, cx)
-                                };
-                                // A nested list follows its parent like any other
-                                // item, unless blank lines set paragraphs apart.
-                                if !item.body.contains("\n\n") {
-                                    let gap = typography.item_gap(metrics.size);
-                                    style = style
-                                        .with_paragraph_gap(rems(gap / f32::from(theme.font_size)));
-                                }
-                                view.style(style)
-                            })
-                            .markdown_extensions(extensions(&self.folds, self.ctx.as_ref(), false)),
-                        ),
+            rows = rows.child(
+                h_flex().w_full().items_start().child(marker_el).child(
+                    div().flex_1().min_w_0().child(
+                        styled_text_view(
+                            ("task-item", ix),
+                            item.body.clone(),
+                            self.ctx.as_ref(),
+                            cx,
+                        )
+                        .when_some(self.ctx.as_ref(), |view, ctx| {
+                            let mut style = if item.checked == Some(true) {
+                                done_style(ctx, cx)
+                            } else {
+                                text_style(ctx, cx)
+                            };
+                            // A nested list follows its parent like any other
+                            // item, unless blank lines set paragraphs apart.
+                            if !item.body.contains("\n\n") {
+                                let gap = typography.item_gap(metrics.size);
+                                style = style
+                                    .with_paragraph_gap(rems(gap / f32::from(theme.font_size)));
+                            }
+                            view.style(style)
+                        })
+                        .markdown_extensions(extensions),
                     ),
-                );
+                ),
+            );
         }
         rows
     }
@@ -6393,13 +6669,9 @@ impl MarkdownPlugin for FootnoteRefPlugin {
         // Offset keeps element ids unique when the same label is
         // referenced twice.
         let offset = node.position().map(|p| p.start.offset).unwrap_or(0);
-        Some(MarkdownNode::new(
-            "footnote-ref",
-            (
-                r.label.clone().unwrap_or_else(|| r.identifier.clone()),
-                offset,
-            ),
-        ))
+        let label = r.label.clone().unwrap_or_else(|| r.identifier.clone());
+        let name = format!("[{label}]");
+        Some(MarkdownNode::new("footnote-ref", (label, offset)).accessibility_label(name))
     }
 
     fn render(&self, node: &MarkdownNode, _window: &mut Window, cx: &mut App) -> impl IntoElement {
@@ -6473,14 +6745,31 @@ impl MarkdownPlugin for FootnoteDefPlugin {
                     .to_string()
             })
             .unwrap_or_else(|| src.to_string());
-        Some(MarkdownNode::new("footnote-def", (label, body)))
+        Some(MarkdownNode::new(
+            "footnote-def",
+            (label, body, NestedMarkdown::default()),
+        ))
+    }
+
+    fn accessible_text(
+        &self,
+        node: &MarkdownNode,
+        extensions: &MarkdownExtensions,
+        cx: &App,
+    ) -> Option<SharedString> {
+        let (label, body, text) = node.data::<(String, String, NestedMarkdown)>()?;
+        Some(format!("[{label}] {}", text.read(body, extensions, cx)).into())
     }
 
     fn render(&self, node: &MarkdownNode, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (label, body) = node.data::<(String, String)>().expect("footnote-def data");
+        let (label, body, _) = node
+            .data::<(String, String, NestedMarkdown)>()
+            .expect("footnote-def data");
         let theme = cx.theme();
         let nested = self.ctx.clone();
+        let selector = format!("footnote-{label}");
         h_flex()
+            .debug_selector(move || selector)
             .w_full()
             .items_start()
             .my_0p5()

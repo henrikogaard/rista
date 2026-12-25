@@ -3,7 +3,7 @@ use super::fields::Field;
 use super::{Category, Setting, SettingsView, Target};
 use crate::actions::{CloseFolder, CloseTab, OpenSettings};
 use crate::app::Workspace;
-use crate::headless::{close, open_note, start};
+use crate::headless::{close, open_note, open_window, start};
 use crate::settings::{Appearance, Settings, WindowSession};
 use crate::vault::VaultEvent;
 use crate::windows::{self, SettingsWindow, WindowManager, WindowRecord};
@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 mod beside;
 mod fit;
 mod keyboard;
+mod speech;
 
 fn vault(name: &str) -> (tempfile::TempDir, PathBuf) {
     let folder = tempfile::tempdir().unwrap();

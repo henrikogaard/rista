@@ -1,5 +1,6 @@
 //! Choosing a date, the same way in every dialog: type it, in words or as
 //! digits, or click a day in the month below.
+use crate::accessibility::Settled;
 use crate::date_phrase;
 use crate::schedule_tasks::Choice;
 use crate::settings::Language;
@@ -22,7 +23,13 @@ pub(crate) struct DateField {
     month: NaiveDate,
     today: NaiveDate,
     language: Language,
+    /// What a screen reader calls the field. A dialog has said what it is for.
+    name: SharedString,
     weekly_notes: bool,
+    /// Someone has typed here, so the day it is read as is said.
+    typed: bool,
+    /// It was confirmed without a day.
+    refused: bool,
     _change: Subscription,
 }
 
@@ -57,6 +64,7 @@ impl DateField {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
         let change = cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
+                (this.typed, this.refused) = (true, false);
                 if let Some(date) = this.resolve(cx) {
                     this.month = month_of(date);
                 }
@@ -68,7 +76,10 @@ impl DateField {
             month: month_of(today),
             today,
             language,
+            name: language.text("Date", "Dato").into(),
             weekly_notes: false,
+            typed: false,
+            refused: false,
             _change: change,
         }
     }
@@ -80,6 +91,12 @@ impl DateField {
         self
     }
 
+    /// For a field that no dialog stands around.
+    pub(crate) fn named(mut self, name: impl Into<SharedString>) -> Self {
+        self.name = name.into();
+        self
+    }
+
     pub(crate) fn set_date(
         &mut self,
         date: NaiveDate,
@@ -87,6 +104,7 @@ impl DateField {
         cx: &mut Context<Self>,
     ) {
         self.month = month_of(date);
+        self.refused = false;
         self.input.update(cx, |input, cx| {
             input.set_value(date.to_string(), window, cx);
         });
@@ -110,6 +128,20 @@ impl DateField {
     /// The date the field names right now.
     pub(crate) fn resolve(&self, cx: &App) -> Option<NaiveDate> {
         date_phrase::parse(&self.text(cx), self.today)
+    }
+
+    pub(crate) fn wanted(language: Language) -> &'static str {
+        language.text(
+            "Click a day, or write a date such as next friday.",
+            "Klikk på en dag, eller skriv en dato, for eksempel neste fredag.",
+        )
+    }
+
+    /// It was confirmed, and names no day. The line under the field says so.
+    pub(crate) fn refuse(&mut self, cx: &mut Context<Self>) {
+        crate::dialogs::count_refusal(cx);
+        self.refused = true;
+        cx.notify();
     }
 
     /// What the typed text means, in words.
@@ -138,14 +170,14 @@ impl DateField {
         if let Some(date) = self.resolve(cx) {
             return Some((date_phrase::label(date, norwegian), true));
         }
-        (!text.trim().is_empty()).then(|| {
-            (
-                self.language
-                    .text("Not a date I can read", "Kan ikke lese dette som en dato")
-                    .to_owned(),
-                false,
-            )
-        })
+        let problem = match text.trim().is_empty() {
+            true if !self.refused => return None,
+            true => Self::wanted(self.language),
+            false => {
+                (self.language).text("Not a date I can read", "Kan ikke lese dette som en dato")
+            }
+        };
+        Some((problem.to_owned(), false))
     }
 
     fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
@@ -219,18 +251,23 @@ impl Render for DateField {
         v_flex()
             .w_full()
             .gap_2()
-            .child(Input::new(&self.input).aria_label(language.text("Date", "Dato")))
-            .child(
-                div()
-                    .min_h(px(16.))
-                    .text_size(ui.label)
-                    .text_color(if readable {
-                        theme.foreground
-                    } else {
-                        theme.muted_foreground
-                    })
-                    .child(reading),
-            )
+            .child(Input::new(&self.input).aria_label(self.name.clone()))
+            .child(div().min_h(px(16.)).map(|line| {
+                match self.refused {
+                    true => line.child(crate::dialogs::refusal("date-field-refused", reading, cx)),
+                    false => line
+                        .text_size(ui.label)
+                        .text_color(if readable {
+                            theme.foreground
+                        } else {
+                            theme.muted_foreground
+                        })
+                        .when(self.typed, |line| {
+                            line.child(Settled::new("date-field-reading", reading.clone()))
+                        })
+                        .child(reading),
+                }
+            }))
             .child(
                 h_flex()
                     .w_full()

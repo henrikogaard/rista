@@ -1,6 +1,9 @@
 //! Recovery actions are bound to the document in the pane, including in split windows.
 use super::*;
+use crate::accessibility::unseen;
 use crate::external_file::{self, Choice, State};
+use gpui_kit::component::live_region::LiveRegion;
+use std::collections::BTreeMap;
 
 impl Workspace {
     pub(super) fn pending_download(&mut self, path: &Path, cx: &mut Context<Self>) -> bool {
@@ -14,18 +17,43 @@ impl Workspace {
         true
     }
 
-    pub(super) fn with_recovery(
-        &self,
-        doc: &Entity<Document>,
-        content: AnyElement,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let Some(state) = doc.read(cx).file_state else {
-            return content;
+    /// Say once that a save was cut off and left a newer text than the note at
+    /// `path` has.
+    pub(super) fn offer_draft(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let root = self.vault.read(cx).root.clone();
+        let saved = || {
+            let versions = root.map(|root| crate::history::snapshots(&root, &path));
+            let versions = versions.unwrap_or_default().into_iter();
+            versions.map(|(_, version)| version).collect()
         };
-        let lang = self.settings.language;
-        let read_only = doc.read(cx).is_read_only();
-        let detail = if doc.read(cx).draft_failed {
+        if !external_file::cut_off(&path, saved) {
+            return;
+        }
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let message = self.settings.language.pick(
+            format!("A newer draft of {name} was kept."),
+            format!("Et nyere utkast av {name} er tatt vare på."),
+        );
+        let label = self.tr("Page history", "Sidehistorikk");
+        let note = path.clone();
+        self.note_offer(
+            Some(path),
+            message,
+            label,
+            move |this, window, cx| {
+                this.open_document(note.clone(), window, cx);
+                if this.active_document_path(cx).as_ref() == Some(&note) {
+                    this.show_history(window, cx);
+                }
+            },
+            cx,
+        );
+    }
+
+    /// What a note says about its file, when it can't be read or saved.
+    fn file_state(&self, doc: &Document) -> Option<(&'static str, &'static str)> {
+        let state = doc.file_state?;
+        let detail = if doc.draft_failed {
             self.tr(
                 "Local recovery failed. Save a copy.",
                 "Lokal gjenoppretting mislyktes. Lagre en kopi.",
@@ -35,12 +63,48 @@ impl Workspace {
                 "Download in Finder, then retry.",
                 "Last ned i Finder og prøv igjen.",
             )
-        } else if read_only {
+        } else if doc.is_read_only() {
             self.tr("Check the original file.", "Kontroller originalfilen.")
         } else {
             self.tr("Saving paused", "Lagring satt på pause")
         };
-        let message = format!("{} · {detail}", state.label(lang));
+        Some((state.label(self.settings.language), detail))
+    }
+
+    /// The same for a screen reader when it turns up. A note in two panes has
+    /// it in both, but says it once.
+    pub(super) fn said_file_states(&self, cx: &App) -> Vec<LiveRegion> {
+        let groups = self.layout.groups_in_order();
+        let shown: Vec<_> = groups
+            .into_iter()
+            .filter_map(|group| self.layout.selected(group))
+            .collect();
+        let mut said = BTreeMap::new();
+        for (doc, token) in self.docs.iter().zip(&self.doc_tokens) {
+            let state = self.file_state(doc.entity.read(cx));
+            if let Some((state, detail)) = state.filter(|_| shown.contains(token)) {
+                let id = doc.entity.entity_id().as_non_zero_u64().get();
+                said.insert(id, format!("{state} · {detail}"));
+            }
+        }
+        said.into_iter()
+            .map(|(id, text)| unseen(LiveRegion::new(("file-state", id), text).assertive()))
+            .collect()
+    }
+
+    pub(super) fn with_recovery(
+        &self,
+        doc: &Entity<Document>,
+        content: AnyElement,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(state) = doc.read(cx).file_state else {
+            return content;
+        };
+        let Some((name, detail)) = self.file_state(doc.read(cx)) else {
+            return content;
+        };
+        let read_only = doc.read(cx).is_read_only();
         let id = doc.entity_id().as_non_zero_u64().get();
         let ui = Metrics::get(cx);
         let mut buttons = h_flex().max_w_full().flex_wrap().items_center().gap_1();
@@ -112,9 +176,6 @@ impl Workspace {
                     .bg(cx.theme().warning.opacity(0.12))
                     .child(
                         h_flex()
-                            .id(("file-state", id))
-                            .role(Role::Status)
-                            .aria_label(message)
                             .max_w_full()
                             .gap(ui.gap)
                             .text_size(ui.label + px(1.))
@@ -124,7 +185,7 @@ impl Workspace {
                                     .flex_none()
                                     .text_color(cx.theme().warning),
                             )
-                            .child(div().font_medium().child(state.label(lang)))
+                            .child(div().font_medium().child(name))
                             .child(
                                 div()
                                     .min_w_0()
@@ -298,12 +359,15 @@ impl Workspace {
         let dismiss = moved.clone();
         h_flex().w_full().px_3().py_1().flex_wrap().items_center().gap_2()
             .bg(cx.theme().muted)
-            .child(div().id("external-move").role(Role::Status).aria_label(title.clone()).text_label().flex_1().min_w_0().child(title))
+            .child(LiveRegion::new("external-move", title).text_label().flex_1().min_w_0())
             .child(Button::new("repair-links").primary().small()
                 .label(self.tr("Update links", "Oppdater lenker"))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let Some(root) = this.vault.read(cx).root.clone() else { return };
-                    let Some(unsaved) = this.unsaved_for_move(&root, cx) else { return };
+                    let unsaved = match this.unsaved_for_move(&root, cx) {
+                        Ok(unsaved) => unsaved,
+                        Err(problem) => return this.note_problem(problem, cx),
+                    };
                     let result = crate::vault_move::MovePlan::repair_external(
                         &root, &target, &this.vault.read(cx).ignore_filters, &unsaved);
                     match result {

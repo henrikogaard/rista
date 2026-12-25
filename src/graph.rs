@@ -15,12 +15,12 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::tab::{Tab, TabBar};
+use gpui_kit::component::tab::TabBar;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Icon, Sizable};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use crate::accessibility::SwitchExt as _;
+use crate::accessibility::{choice, SwitchExt as _};
 use crate::actions::{CloseGraph, ToggleLocalGraphPanel};
 use crate::app::Workspace;
 use crate::settings::{GraphColors, GraphHidden, Language};
@@ -642,12 +642,16 @@ impl GraphView {
         cx.notify();
     }
 
-    fn render_header(&self, cx: &mut Context<Self>) -> Div {
-        let title = if self.docked || self.local.is_some() {
+    fn title(&self, cx: &App) -> String {
+        if self.docked || self.local.is_some() {
             self.localized(cx, "Local graph", "Lokal graf")
         } else {
             self.localized(cx, "Graph", "Graf")
-        };
+        }
+    }
+
+    fn render_header(&self, cx: &mut Context<Self>) -> Div {
+        let title = self.title(cx);
         let search_label = self.localized(cx, "Search graph", "Søk i grafen");
         let options_label = self.localized(cx, "Graph options", "Grafvalg");
         let this = cx.entity();
@@ -699,6 +703,7 @@ impl GraphView {
                     })
                     .trigger(
                         Button::new("graph-options-button")
+                            .debug_selector(|| "graph-options-button".into())
                             .ghost()
                             .xsmall()
                             .icon(assets::IconName::SlidersHorizontal)
@@ -762,14 +767,9 @@ impl GraphView {
     /// leaves out: the choices that change the picture sit on the picture.
     fn render_options(&self, this: &Entity<Self>, cx: &App) -> AnyElement {
         let theme = cx.theme();
-        let ring = theme.ring;
         let tr = |en: &'static str, nb: &'static str| self.localized(cx, en, nb);
-        let choice = |label: String| {
-            Tab::new()
-                .label(label)
-                .tab_index(0)
-                .focus_visible(crate::accessibility::segment_ring(ring))
-        };
+        let colour_by = tr("Colour by", "Farge etter");
+        let links_away = tr("Links away", "Lenker unna");
         let line = |label: String, control: AnyElement| {
             h_flex()
                 .w_full()
@@ -777,8 +777,18 @@ impl GraphView {
                 .gap_3()
                 .items_center()
                 .justify_between()
-                .child(div().text_label().child(label))
-                .child(div().flex_none().child(control))
+                .child(
+                    div()
+                        .debug_selector(|| format!("text:{label}"))
+                        .text_label()
+                        .child(label.clone()),
+                )
+                .child(
+                    div()
+                        .debug_selector(|| format!("control:{label}"))
+                        .flex_none()
+                        .child(control),
+                )
         };
         let heading = |label: String| {
             div()
@@ -796,9 +806,9 @@ impl GraphView {
                 GraphColors::Tag => 2,
             })
             .children([
-                choice(tr("Off", "Av")),
-                choice(tr("Folder", "Mappe")),
-                choice(tr("Tag", "Tagg")),
+                choice(&colour_by, tr("Off", "Av")),
+                choice(&colour_by, tr("Folder", "Mappe")),
+                choice(&colour_by, tr("Tag", "Tagg")),
             ])
             .on_click({
                 let this = this.clone();
@@ -814,7 +824,7 @@ impl GraphView {
         let depth = TabBar::new("graph-options-depth")
             .segmented()
             .selected_index(self.depth.saturating_sub(1))
-            .children([choice("1".into()), choice("2".into()), choice("3".into())])
+            .children(["1", "2", "3"].map(|depth| choice(&links_away, depth)))
             .on_click({
                 let this = this.clone();
                 move |index, _, cx| {
@@ -842,17 +852,12 @@ impl GraphView {
             )
         };
         v_flex()
-            .w(px(232.))
+            .debug_selector(|| "graph-options".into())
+            .w(rems(232. / 13.))
             .gap_1()
-            .child(line(
-                tr("Colour by", "Farge etter"),
-                colors.into_any_element(),
-            ))
+            .child(line(colour_by, colors.into_any_element()))
             .when(self.local.is_some(), |options| {
-                options.child(line(
-                    tr("Links away", "Lenker unna"),
-                    depth.into_any_element(),
-                ))
+                options.child(line(links_away, depth.into_any_element()))
             })
             .child(heading(tr("Show", "Vis")))
             .child(show(
@@ -1387,6 +1392,8 @@ impl Render for GraphView {
         let filter_row = self.render_filter_row(cx);
         let mut root = v_flex()
             .id("graph-view")
+            .role(Role::Group)
+            .aria_label(self.title(cx))
             .size_full()
             .track_focus(&self.focus_handle)
             .key_context("RistaGraph")
@@ -1867,9 +1874,9 @@ impl Render for GraphView {
                     }
                 }
             })
-            .on_scroll_wheel({
+            .on_scroll({
                 let this = this.clone();
-                move |ev: &gpui::ScrollWheelEvent, _window, cx| {
+                move |ev: &gpui::ScrollEvent, _window, cx| {
                     this.update(cx, |view, cx| {
                         // Zoom anchored at the cursor.
                         let delta = ev.delta.pixel_delta(px(20.));

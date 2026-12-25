@@ -2,18 +2,21 @@
 pub(super) mod pair;
 pub(super) mod sample;
 
-use crate::accessibility::{segment_ring, KeyboardScroll, KeyboardStopExt as _};
+use crate::accessibility::{
+    choice, select_name, values, KeyboardScroll, KeyboardStopExt as _, Values,
+};
 use crate::settings::{Appearance, Language, Settings};
 use crate::settings_panel::SettingsView;
 use crate::theme::{self, ThemeCatalog};
-use crate::workspace_design::TypeScale as _;
+use crate::workspace_design::{content_bounds, TypeScale as _};
 use gpui_kit::base::StyledExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::color_picker::{ColorPickerEvent, ColorPickerState, ColorSelect};
 use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::live_region::LiveRegion;
 use gpui_kit::component::scroll::ScrollableElement;
-use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectState};
-use gpui_kit::component::tab::{Tab, TabBar};
+use gpui_kit::component::select::{Select, SelectEvent, SelectState};
+use gpui_kit::component::tab::TabBar;
 use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme, IndexPath, Sizable, WindowExt};
 use gpui_kit::prelude::FluentBuilder;
@@ -39,7 +42,11 @@ pub fn entry(owner: WeakEntity<SettingsView>, lang: Language) -> Button {
                     .margin_top(((bounds.height - px(618.)) / 2.).max(px(12.)))
                     .close_button(false)
                     .overlay_closable(false)
-                    .child(editor.clone())
+                    // Not a child, which would scroll the buttons away.
+                    .content({
+                        let editor = editor.clone();
+                        move |content, _, _| content.min_h_0().child(editor.clone())
+                    })
             });
         })
 }
@@ -54,10 +61,11 @@ struct Studio {
     draft: Pair,
     fallback: Pair,
     compare: bool,
-    sources: [Entity<SelectState<SearchableVec<String>>>; 2],
+    sources: [Entity<SelectState<Values>>; 2],
     fields: Vec<Entity<ColorPickerState>>,
     scroll: KeyboardScroll,
-    status: Option<String>,
+    /// What an import or export did, or why something could not be done.
+    status: Option<Result<String, String>>,
 }
 
 fn unique_name(base: &str, catalog: &ThemeCatalog) -> String {
@@ -109,17 +117,12 @@ impl Studio {
                 .position(|n| original.0[i]["name"] == *n)
                 .unwrap_or_default();
             let state = cx.new(|cx| {
-                SelectState::new(
-                    SearchableVec::new(names),
-                    Some(IndexPath::new(index)),
-                    window,
-                    cx,
-                )
+                SelectState::new(values(names, cx), Some(IndexPath::new(index)), window, cx)
             });
             cx.subscribe_in(
                 &state,
                 window,
-                move |this, _, event: &SelectEvent<SearchableVec<String>>, window, cx| {
+                move |this, _, event: &SelectEvent<Values>, window, cx| {
                     if let SelectEvent::Confirm(Some(name)) = event {
                         if let Some(variant) = cx.global::<ThemeCatalog>().sources.get(name) {
                             if this.original.0[i] == *variant {
@@ -217,14 +220,14 @@ impl Studio {
                             this.draft = pair;
                             this.show(side, window, cx);
                             this.rename_copy(&name, window, cx);
-                            this.status = Some(this.lang.text(
+                            this.status = Some(Ok(this.lang.text(
                                 "Imported into preview. Reset returns to the starting palette.",
                                 "Importert til forhåndsvisning. Tilbakestill går tilbake til startpaletten.",
-                            ).into());
+                            ).into()));
                         }
                         Err(err) => {
                             let message = this.lang.text("Import failed.", "Import mislyktes.");
-                            this.status = Some(format!("{message} {err}"));
+                            this.status = Some(Err(format!("{message} {err}")));
                         }
                     }
                     cx.notify();
@@ -244,14 +247,14 @@ impl Studio {
                 let _ = window.update(|_, cx| {
                     view.update(cx, |this, cx| {
                         this.status = Some(match result {
-                            Ok(()) => this
+                            Ok(()) => Ok(this
                                 .lang
                                 .text("Pair exported.", "Palettparet er eksportert.")
-                                .to_owned(),
-                            Err(err) => format!(
+                                .to_owned()),
+                            Err(err) => Err(format!(
                                 "{} {err}",
                                 this.lang.text("Export failed.", "Eksport mislyktes.")
-                            ),
+                            )),
                         });
                         cx.notify();
                     })
@@ -296,7 +299,7 @@ impl Studio {
             Ok(())
         })();
         if let Err(error) = result {
-            self.status = Some(error.to_string());
+            self.status = Some(Err(error.to_string()));
             cx.notify();
         }
     }
@@ -306,7 +309,7 @@ impl Render for Studio {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let lang = self.lang;
         let t = |en, no| lang.text(en, no);
-        let compact = window.viewport_size().width < px(780.);
+        let compact = content_bounds(window).size.width < px(780.);
         let side = self.side;
         let variant = if self.compare {
             &self.original.0[side]
@@ -321,13 +324,40 @@ impl Render for Studio {
         // In a narrow window the hint has a line of its own.
         let hint = px(if compact { 14. } else { 0. });
         let height = (window.viewport_size().height - px(270.)).clamp(px(205.), px(416.)) - hint;
-        let ring = cx.theme().ring;
-        let tab = |label: &'static str| {
-            Tab::new()
-                .label(label)
-                .tab_index(0)
-                .focus_visible(segment_ring(ring))
+        let palette = t("Palette", "Palett");
+        let sample = t("Sample", "Eksempel");
+        let after = t("After saving", "Etter lagring");
+        let hint_text = t(
+            "Save creates a new pair. Your originals stay available.",
+            "Lagring oppretter et nytt par. Originalene beholdes.",
+        );
+        let status = match self.status.clone() {
+            None => div()
+                .id("theme-hint")
+                .role(Role::Label)
+                .aria_value(hint_text)
+                .child(hint_text)
+                .into_any_element(),
+            Some(Ok(text)) => LiveRegion::new("theme-status", text).into_any_element(),
+            Some(Err(text)) => LiveRegion::new("theme-status", text)
+                .assertive()
+                .into_any_element(),
         };
+        // The kit's own twelve take a second line. A row holds eleven.
+        let colors = cx.theme().colors;
+        let featured = vec![
+            colors.red,
+            colors.red_light,
+            colors.blue,
+            colors.blue_light,
+            colors.green,
+            colors.green_light,
+            colors.yellow,
+            colors.yellow_light,
+            colors.cyan,
+            colors.cyan_light,
+            colors.magenta,
+        ];
         let panel = v_flex()
             .w(rems(if compact { 16.4 } else { 18.85 }))
             .id("theme-fields")
@@ -362,9 +392,14 @@ impl Render for Studio {
                                 .gap_1()
                                 .text_caption()
                                 .child(label)
-                                .child(div().w(rems(8.7)).child(
-                                    ColorSelect::new(state).accessibility_label(label).small(),
-                                )),
+                                .child(
+                                    div().w(rems(8.7)).child(
+                                        ColorSelect::new(state)
+                                            .featured_colors(featured.clone())
+                                            .accessibility_label(label)
+                                            .small(),
+                                    ),
+                                ),
                         )
                         .keyboard_stop()
                 },
@@ -372,6 +407,7 @@ impl Render for Studio {
             .follows_keyboard(&self.scroll);
         v_flex()
             .w_full()
+            .min_h_0()
             .gap_3()
             .pt_2()
             .child(
@@ -424,8 +460,8 @@ impl Render for Studio {
                             .segmented()
                             .small()
                             .selected_index(side)
-                            .child(tab(t("Night", "Natt")))
-                            .child(tab(t("Day", "Dag")))
+                            .child(choice(palette, t("Night", "Natt")))
+                            .child(choice(palette, t("Day", "Dag")))
                             .on_click(cx.listener(|this, &i, w, cx| this.show(i, w, cx))),
                     )
                     .when(!compact, |row| {
@@ -440,7 +476,11 @@ impl Render for Studio {
                         Select::new(&self.sources[side])
                             .small()
                             .w(px(if compact { 130. } else { 174. }))
-                            .accessibility_label(t("Starting palette", "Startpalett")),
+                            .accessibility_label(select_name(
+                                t("Starting palette", "Startpalett"),
+                                &self.sources[side],
+                                cx,
+                            )),
                     )
                     .child(
                         Button::new("reset")
@@ -459,8 +499,8 @@ impl Render for Studio {
                             .segmented()
                             .small()
                             .selected_index(usize::from(!self.compare))
-                            .child(tab(t("Original", "Original")))
-                            .child(tab(t("Preview", "Vis endringer")))
+                            .child(choice(sample, t("Original", "Original")))
+                            .child(choice(sample, t("Preview", "Vis endringer")))
                             .on_click(cx.listener(|this, &i, _, cx| {
                                 this.compare = i == 0;
                                 cx.notify();
@@ -473,6 +513,8 @@ impl Render for Studio {
                     .items_stretch()
                     .gap_3()
                     .h(height)
+                    // The colours give way, so the buttons are whole.
+                    .min_h_0()
                     .child(panel)
                     .child(sample::note(
                         variant,
@@ -501,19 +543,13 @@ impl Render for Studio {
                             .when(compact, |hint| hint.flex_basis(relative(1.)))
                             .max_h(px(42.))
                             .overflow_hidden()
-                            .child(self.status.clone().unwrap_or_else(|| {
-                                t(
-                                    "Save creates a new pair. Your originals stay available.",
-                                    "Lagring oppretter et nytt par. Originalene beholdes.",
-                                )
-                                .to_owned()
-                            })),
+                            .child(status),
                     )
                     .child(
                         div()
                             .text_caption()
                             .text_color(cx.theme().muted_foreground)
-                            .child(t("After saving", "Etter lagring")),
+                            .child(after),
                     )
                     .child(
                         TabBar::new("use-mode")
@@ -522,9 +558,9 @@ impl Render for Studio {
                             .small()
                             .selected_index(appearance)
                             .children([
-                                tab(t("Dark", "Mørk")),
-                                tab(t("Light", "Lys")),
-                                tab("System"),
+                                choice(after, t("Dark", "Mørk")),
+                                choice(after, t("Light", "Lys")),
+                                choice(after, "System"),
                             ])
                             .on_click(cx.listener(|this, &ix, _, cx| {
                                 this.appearance =

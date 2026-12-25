@@ -647,8 +647,11 @@ fn the_first_property_stays_above_what_is_typed(cx: &mut TestAppContext) {
 
 /// Nobody has put a caret in the note while Preview was on show.
 #[gpui_kit::test]
-fn a_note_that_gets_properties_in_preview_waits_for_a_click_in_live(cx: &mut TestAppContext) {
-    for note in ["| a | b |\n| - | - |\n| c | d |\n", ""] {
+fn a_note_that_gets_properties_in_preview_is_at_rest_in_live(cx: &mut TestAppContext) {
+    for (note, first, written) in [
+        ("| a | b |\n| - | - |\n| c | d |\n", "| a", "| Qa"),
+        ("", "\n\nText", "\nQ\n\nText"),
+    ] {
         let (_folder, root) = vault(note);
         start(&in_view(ViewMode::Preview), cx);
         let open = Open::new(&root, cx);
@@ -657,10 +660,10 @@ fn a_note_that_gets_properties_in_preview_waits_for_a_click_in_live(cx: &mut Tes
         super::save_outside(&open, &root, &now, cx);
         cx.simulate_keystrokes(open.record.window, "secondary-1");
         draw(&open, cx);
-        cx.simulate_input(open.record.window, "Q");
-        assert_eq!(open.text(cx), now);
         let live = super::live(&open, cx);
         assert!(live.read_with(cx, |live, cx| live.is_untouched(cx)));
+        cx.simulate_input(open.record.window, "Q");
+        assert_eq!(open.text(cx), now.replacen(first, written, 1));
         close(open.record.window, cx);
     }
 }
@@ -838,7 +841,6 @@ fn a_task_ticked_in_the_inspector_puts_no_caret_in_an_untouched_note(cx: &mut Te
     let open = Open::new(&root, cx);
     draw(&open, cx);
     tick_in_the_inspector(&open, &root, cx);
-    cx.simulate_input(open.record.window, "Q");
     assert_eq!(open.text(cx), NOTE.replace("[ ]", "[x]"));
     assert!(live(&open, cx).read_with(cx, |live, cx| live.is_untouched(cx)));
 }
@@ -1000,8 +1002,9 @@ fn a_click_beside_the_text_leaves_the_keyboard_in_it(cx: &mut TestAppContext) {
         // Nobody has clicked in the note.
         let (_folder, open) = wide(cx);
         click(&open, cx);
-        cx.simulate_input(open.record.window, "Q");
-        assert_eq!(open.text(cx), TEXT, "{place_ix}");
+        let live = super::live(&open, cx);
+        let untouched = live.read_with(cx, |live, cx| live.is_untouched(cx));
+        assert!(untouched, "{place_ix}");
         // A drag over two blocks still selects them, also after such a click.
         let [from, to] = ["live-block-0", "live-block-1"].map(|block| {
             let block = drawn(&open, block, cx).unwrap();

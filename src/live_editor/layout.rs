@@ -174,14 +174,6 @@ struct WrapKey {
     text: Rope,
 }
 
-impl IntoElement for WrappedRows {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for WrappedRows {
     type RequestLayoutState = ();
     type PrepaintState = ();
@@ -335,6 +327,7 @@ impl LiveView {
         let active = self.active_range.as_ref().map(|r| r.start);
         let editor = self.block_editor.clone();
         let doc = self.doc.clone();
+        let arriving = self.arrival.is_some();
         move |rows, window, cx| {
             let viewport = scroll.bounds();
             let Some(first) = rows.iter().position(|row| row.bottom() > viewport.top()) else {
@@ -357,8 +350,10 @@ impl LiveView {
             let last = previous.replace(Some(position)).unwrap_or(position);
             let reflow = last.frame.pane != frame.pane || last.frame.metrics != metrics;
             // Expanding Replace requests a fresh reveal even if the caret hasn't
-            // moved. Don't restore a resize anchor over the search result.
+            // moved. Don't restore a resize anchor over the search result. The
+            // caret also shows in a block it came to with a key.
             let follow = find.is_some()
+                || arriving
                 || matches!((last.frame.caret, caret), (Some((a, i)), Some((b, j))) if a == b && i != j);
             if !follow
                 && last.frame.caret == caret

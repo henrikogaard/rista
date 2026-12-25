@@ -1,17 +1,17 @@
 //! A real workspace beside a second window that reads it as it draws.
 use super::{PaneMode, TableCell, ToggleSidebar, ToggleTheme, Workspace};
 use crate::document::{Document, DocumentEvent};
-use crate::headless::{close, open_note, open_reader, start};
+use crate::headless::{close, in_turn, open_note, open_reader, start, ScreenReader};
 use crate::settings::{Settings, WindowSession};
 use crate::vault::VaultEvent;
 use crate::windows::WindowRecord;
 use gpui_kit::component::input::InputEvent;
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _};
 use gpui_kit::{
-    div, point, px, size, AnyWindowHandle, App, AppContext, Bounds, Context, Entity, IntoElement,
-    KeyDownEvent, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Pixels, PlatformInput, Point, Render, Styled, TestAppContext, VisualTestContext,
-    Window,
+    div, point, px, size, AnyWindowHandle, App, AppContext, AsyncApp, Bounds, Context, Decorations,
+    Entity, IntoElement, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement, Pixels, PlatformInput, Point, Render, Role, Styled,
+    TestAppContext, VisualTestContext, Window,
 };
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
@@ -19,22 +19,36 @@ use std::rc::Rc;
 
 #[path = "window_tests/caret.rs"]
 mod caret;
+#[path = "window_tests/chosen_row.rs"]
+mod chosen_row;
 #[path = "window_tests/file_dialogs.rs"]
 mod file_dialogs;
 #[path = "window_tests/line_ends.rs"]
 mod line_ends;
+#[path = "window_tests/lists.rs"]
+mod lists;
 #[path = "window_tests/lost_cells.rs"]
 mod lost_cells;
 #[path = "window_tests/notes.rs"]
 mod notes;
 #[path = "window_tests/pictures.rs"]
 mod pictures;
+#[path = "window_tests/rail.rs"]
+mod rail;
+#[path = "window_tests/reach.rs"]
+mod reach;
+#[path = "window_tests/reading.rs"]
+mod reading;
+#[path = "window_tests/speech.rs"]
+mod speech;
 #[path = "window_tests/start.rs"]
 mod start;
 #[path = "window_tests/tables.rs"]
 mod tables;
 #[path = "window_tests/typing.rs"]
 mod typing;
+#[path = "window_tests/views.rs"]
+mod views;
 
 /// A folder with one note, at the path the app will report for it.
 fn vault(note: &str) -> (tempfile::TempDir, PathBuf) {
@@ -56,7 +70,10 @@ impl Open {
     }
 
     fn with(root: &Path, note: &str, cx: &mut TestAppContext) -> Self {
-        let record = open_note(root, note, cx);
+        Self::of(open_note(root, note, cx), cx)
+    }
+
+    fn of(record: WindowRecord, cx: &mut TestAppContext) -> Self {
         let workspace = record.workspace.upgrade().unwrap();
         let doc = workspace.read_with(cx, |ws, _| ws.active_doc().unwrap().clone());
         Self {
@@ -266,7 +283,8 @@ fn norwegian_letters_on_linux_are_not_quotes_and_brackets(cx: &mut TestAppContex
 
 #[test]
 fn a_key_that_ends_a_dead_key_on_windows_is_left_to_the_system() {
-    let typed = |key: &str, windows| super::typed_sign(&Keystroke::parse(key).unwrap(), windows);
+    let typed =
+        |key: &'static str, windows| super::typed_sign(&Keystroke::parse(key).unwrap(), windows);
     // The key, what it types, and what is paired on Windows and elsewhere.
     for (key, windows, elsewhere) in [
         // Dead ~ and `, then space.
@@ -329,19 +347,19 @@ fn an_untouched_note_in_live_keeps_its_properties_on_top(cx: &mut TestAppContext
 }
 
 #[gpui_kit::test]
-fn an_untouched_note_in_live_waits_for_a_click_after_an_outside_change(cx: &mut TestAppContext) {
+fn an_untouched_note_in_live_is_at_rest_after_an_outside_change(cx: &mut TestAppContext) {
     let (_folder, root) = vault("Text.\n");
     start(&in_view(crate::settings::ViewMode::Live), cx);
     let open = Open::new(&root, cx);
     save_outside(&open, &root, "New.\nText.\n", cx);
-    cx.simulate_input(open.record.window, "x");
-    assert_eq!(open.text(cx), "New.\nText.\n");
     let live = live(&open, cx);
     assert!(live.read_with(cx, |live, cx| live.is_untouched(cx)));
+    cx.simulate_input(open.record.window, "x");
+    assert_eq!(open.text(cx), "xNew.\nText.\n");
 }
 
 #[gpui_kit::test]
-fn an_untouched_note_in_live_waits_for_a_click_after_it_gets_properties(cx: &mut TestAppContext) {
+fn an_untouched_note_in_live_is_at_rest_after_it_gets_properties(cx: &mut TestAppContext) {
     for note in ["# First\n\nText.\n", "# First\r\n\r\nText.\r\n"] {
         let (_folder, root) = vault(note);
         start(&in_view(crate::settings::ViewMode::Live), cx);
@@ -353,9 +371,8 @@ fn an_untouched_note_in_live_waits_for_a_click_after_it_gets_properties(cx: &mut
             let language = ws.settings.language;
             crate::properties::open_properties(open.doc.clone(), schema, language, window, cx)
         });
-        // Close, and then **Add property**, which is pressed when the key is
-        // let go.
-        cx.simulate_keystrokes(window, "tab tab");
+        // **Add property** has the keyboard, and is pressed when the key is let
+        // go.
         let mut drawn = draw(&open, cx);
         let keystroke = Keystroke::parse("space").unwrap();
         drawn.simulate_event(KeyDownEvent {
@@ -370,8 +387,10 @@ fn an_untouched_note_in_live_waits_for_a_click_after_it_gets_properties(cx: &mut
         cx.simulate_keystrokes(window, "enter");
         let now = open.text(cx);
         assert!(now.starts_with("---") && now.ends_with(note), "{now}");
+        let live = live(&open, cx);
+        assert!(live.read_with(cx, |live, cx| live.is_untouched(cx)));
         cx.simulate_input(window, "x");
-        assert_eq!(open.text(cx), now);
+        assert_eq!(open.text(cx), now.replace("First", "xFirst"));
     }
 }
 
@@ -459,6 +478,10 @@ impl Board {
             })
             .collect();
         let board = serde_json::json!({ "nodes": nodes, "edges": [] });
+        Self::open(root, name, &board, cx)
+    }
+
+    fn open(root: &Path, name: &str, board: &serde_json::Value, cx: &mut TestAppContext) -> Self {
         let path = root.join(name);
         std::fs::write(&path, board.to_string()).unwrap();
         let record = open_note(root, name, cx);
@@ -483,6 +506,28 @@ impl Board {
         self.card(card, cx).origin + point(px(20.), px(18.))
     }
 
+    /// A double click opens the first card, with the keyboard in its text.
+    fn edit(&self, cx: &mut TestAppContext) {
+        let position = self.word(0, cx);
+        let mut drawn = VisualTestContext::from_window(self.record.window, cx);
+        // Only a window in front tells that the keyboard has left the card.
+        drawn.update(|window, _| window.activate_window());
+        drawn.run_until_parked();
+        for click_count in 1..=2 {
+            drawn.simulate_event(MouseDownEvent {
+                position,
+                click_count,
+                ..Default::default()
+            });
+            drawn.simulate_event(MouseUpEvent {
+                position,
+                click_count,
+                ..Default::default()
+            });
+        }
+        drawn.run_until_parked();
+    }
+
     fn saved(&self, cx: &TestAppContext) -> serde_json::Value {
         let text = self
             .doc
@@ -504,6 +549,71 @@ impl Board {
                 && gpui_kit::base::TextSelection::selected_text(window, cx).is_empty()
         })
         .unwrap()
+    }
+}
+
+#[gpui_kit::test]
+fn a_right_click_in_the_text_of_a_card_is_not_for_the_board(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Text.\n");
+    start(&Settings::default(), cx);
+    let board = Board::new(&root, "Board.canvas", &["Old", "Other"], cx);
+    let window = board.record.window;
+    board.edit(cx);
+    let (card, other) = (board.card(0, cx), board.card(1, cx));
+    let reader = ScreenReader::start(window, cx);
+    let shown = |role: Role, name: &str, cx: &mut TestAppContext| {
+        let mut nodes = reader.nodes(cx);
+        nodes.retain(|node| node.is(role) && node.name == name);
+        nodes.len()
+    };
+    let right_click = |at: Point<Pixels>, cx: &mut TestAppContext| {
+        let mut drawn = VisualTestContext::from_window(window, cx);
+        drawn.simulate_mouse_down(at, MouseButton::Right, Default::default());
+        drawn.run_until_parked();
+        drawn.simulate_mouse_up(at, MouseButton::Right, Default::default());
+        drawn.run_until_parked();
+    };
+    // On a word, below the text, and near the corner of the card.
+    for (x, y) in [(20., 18.), (150., 60.), (280., 100.)] {
+        right_click(card.origin + point(px(x), px(y)), cx);
+        reader.redraw(cx);
+        assert_eq!(shown(Role::Menu, "Canvas", cx), 0, "at {x}, {y}");
+        let text = shown(Role::MultilineTextInput, "Card text", cx);
+        assert_eq!(text, 1, "at {x}, {y}");
+    }
+    right_click(other.center(), cx);
+    assert_eq!(shown(Role::Menu, "Card", cx), 1);
+    right_click(card.bottom_left() + point(px(20.), px(80.)), cx);
+    assert_eq!(shown(Role::Menu, "Canvas", cx), 1);
+}
+
+/// On Linux the menu of a text is drawn in the window, and has the keyboard.
+#[gpui_kit::test]
+fn a_card_stays_open_under_the_menu_of_its_text(cx: &mut TestAppContext) {
+    use gpui_kit::component::input::AnyInputState;
+    let (_folder, root) = vault("Text.\n");
+    start(&Settings::default(), cx);
+    let board = Board::new(&root, "Board.canvas", &["Old"], cx);
+    let window = board.record.window;
+    let menu = board
+        .workspace
+        .read_with(cx, |ws, _| ws.focus_handle.clone());
+    let reader = ScreenReader::start(window, cx);
+    for of_the_text in [true, false] {
+        board.edit(cx);
+        cx.update_window(window, |_, window, cx| {
+            let Some(AnyInputState::Editor(text)) = window.focused_input(cx) else {
+                panic!("no card is open");
+            };
+            let popup = of_the_text.then(|| menu.clone());
+            text.update(cx, |text, cx| text.set_selection_focus(popup, cx));
+            menu.focus(window, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        reader.redraw(cx);
+        let texts = reader.all(Role::MultilineTextInput, "Card text", cx);
+        assert_eq!(texts.len(), usize::from(of_the_text));
     }
 }
 
@@ -589,6 +699,249 @@ fn a_drag_that_ends_on_a_link_does_not_open_it(cx: &mut TestAppContext) {
     drawn.run_until_parked();
     assert_eq!(cx.opened_url(), None, "the board");
     assert_eq!(board.word(0, cx), to);
+}
+
+/// No pointer tells where a key or the menu zooms. A pinch has one.
+#[gpui_kit::test]
+fn a_board_zooms_around_its_middle_or_the_pointer(cx: &mut TestAppContext) {
+    use crate::actions::{SplitPaneRight, ZoomIn, ZoomOut};
+    type Act = fn(AnyWindowHandle, &mut TestAppContext);
+    let (_folder, root) = vault("Text.\n");
+    start(&Settings::default(), cx);
+    let board = Board::new(&root, "Board.canvas", &["One"], cx);
+    let window = board.record.window;
+    let near = |a: Point<Pixels>, b: Point<Pixels>| {
+        (a.x - b.x).abs() < px(1.) && (a.y - b.y).abs() < px(1.)
+    };
+    // With shift the key is no shortcut, and the board reads it itself.
+    let acts: [(&str, f32, Act); 6] = [
+        ("key in", 1.2, |window, cx| {
+            cx.simulate_keystrokes(window, "secondary-=")
+        }),
+        ("menu in", 1.2, |window, cx| {
+            cx.dispatch_action(window, ZoomIn)
+        }),
+        ("read in", 1.2, |window, cx| {
+            cx.simulate_keystrokes(window, "secondary-shift-=")
+        }),
+        ("key out", 1. / 1.2, |window, cx| {
+            cx.simulate_keystrokes(window, "secondary--")
+        }),
+        ("menu out", 1. / 1.2, |window, cx| {
+            cx.dispatch_action(window, ZoomOut)
+        }),
+        ("read out", 1. / 1.2, |window, cx| {
+            cx.simulate_keystrokes(window, "secondary-shift--")
+        }),
+    ];
+    let mut middle = Point::default();
+    for pane in ["whole", "split"] {
+        if pane == "split" {
+            cx.dispatch_action(window, SplitPaneRight);
+        }
+        // This puts the only card in the middle of the pane it is in.
+        cx.simulate_keystrokes(window, "secondary-0");
+        let fitted = board.card(0, cx);
+        assert!(!near(fitted.center(), middle), "{pane}");
+        middle = fitted.center();
+        let mut width = fitted.size.width;
+        for (name, factor, act) in acts {
+            act(window, cx);
+            let card = board.card(0, cx);
+            width = width * factor;
+            assert!(
+                (card.size.width - width).abs() < px(1.),
+                "{pane}, {name}: {card:?}"
+            );
+            assert!(near(card.center(), middle), "{pane}, {name}: {card:?}");
+        }
+        // As far in as it goes, and then once more.
+        for _ in 0..12 {
+            cx.simulate_keystrokes(window, "secondary-=");
+        }
+        let card = board.card(0, cx);
+        assert_eq!(card.size.width, px(1200.), "{pane}");
+        assert!(near(card.center(), middle), "{pane}: {card:?}");
+        cx.simulate_keystrokes(window, "secondary-=");
+        assert_eq!(board.card(0, cx), card, "{pane}");
+    }
+
+    cx.simulate_keystrokes(window, "secondary-0");
+    let card = board.card(0, cx);
+    let at = card.origin + point(px(30.), px(20.));
+    let mut drawn = VisualTestContext::from_window(window, cx);
+    drawn.simulate_mouse_move(at, None, Default::default());
+    drawn.simulate_event(gpui_kit::PinchEvent {
+        position: at,
+        delta: 0.1,
+        ..Default::default()
+    });
+    let pinched = board.card(0, cx);
+    assert!(
+        near(pinched.origin, at - point(px(33.), px(22.))),
+        "{card:?}, {pinched:?}"
+    );
+
+    // A card in the hand is let go where it is seen.
+    let held = pinched.center();
+    let to = held + point(px(40.), px(60.));
+    drawn.simulate_mouse_down(held, MouseButton::Left, Default::default());
+    drawn.simulate_mouse_move(to, MouseButton::Left, Default::default());
+    drawn.simulate_keystrokes("secondary-=");
+    drawn.simulate_mouse_move(to, MouseButton::Left, Default::default());
+    let seen = board.card(0, &mut drawn);
+    drawn.simulate_mouse_up(to, MouseButton::Left, Default::default());
+    assert_eq!(board.card(0, cx), seen);
+    assert_ne!(board.saved(cx)["nodes"][0]["y"], 0);
+}
+
+#[gpui_kit::test]
+fn the_name_of_a_line_waits_until_the_line_can_hold_it(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Text.\n");
+    let card = |id: &str, x: i32, y: i32| {
+        serde_json::json!({
+            "id": id, "type": "text", "text": "Card", "x": x, "y": y, "width": 300, "height": 120,
+        })
+    };
+    // Every gap is 40. A line that goes down holds a name by its height.
+    let content = serde_json::json!({
+        "nodes": [card("0", 0, 0), card("1", 340, 0), card("2", 0, 160)],
+        "edges": [
+            {"id": "curved", "fromNode": "0", "toNode": "1", "label": "depends"},
+            {"id": "straight", "fromNode": "0", "toNode": "1", "label": "WWW", "curve": "straight"},
+            {"id": "down", "fromNode": "0", "toNode": "2", "label": "goes on in the next one"},
+        ],
+    });
+    const LABELS: [&str; 3] = [
+        "edge-label-curved",
+        "edge-label-straight",
+        "edge-label-down",
+    ];
+    for (name, ui_font_size) in [("Board.canvas", 13.), ("Large.canvas", 20.)] {
+        let settings = Settings {
+            ui_font_size,
+            ..Default::default()
+        };
+        start(&settings, cx);
+        let board = Board::open(&root, name, &content, cx);
+        let window = board.record.window;
+        let mut drawn = VisualTestContext::from_window(window, cx);
+        for _ in 0..5 {
+            drawn.simulate_keystrokes("secondary-=");
+        }
+        let sizes = LABELS.map(|label| drawn.debug_bounds(label).expect(label).size);
+        let mut left_out = [0; 3];
+        // Out until the cards are flat shapes, and in again.
+        for key in ["secondary--", "secondary-="] {
+            for _ in 0..16 {
+                drawn.simulate_keystrokes(key);
+                let Some(first) = drawn.debug_bounds("card-0") else {
+                    assert!(LABELS
+                        .iter()
+                        .all(|label| drawn.debug_bounds(label).is_none()));
+                    continue;
+                };
+                let gap = first.size.width * (40. / 300.);
+                let cards = ["card-0", "card-1", "card-2"].map(|card| drawn.debug_bounds(card));
+                for (ix, label) in LABELS.into_iter().enumerate() {
+                    let needed = [sizes[ix].width, sizes[ix].height][usize::from(ix == 2)];
+                    let shown = drawn.debug_bounds(label);
+                    left_out[ix] += usize::from(shown.is_none());
+                    if (gap - needed).abs() > px(1.) {
+                        assert_eq!(shown.is_some(), gap > needed, "{name}, {label}, {gap:?}");
+                    }
+                    for card in cards.iter().flatten() {
+                        let covered = shown.map(|shown| shown.intersect(card).size);
+                        assert!(
+                            covered.is_none_or(|size| size.width < px(1.) || size.height < px(1.)),
+                            "{name}, {label}, {gap:?}"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(left_out.iter().all(|times| *times > 1), "{left_out:?}");
+        assert!(LABELS
+            .iter()
+            .all(|label| drawn.debug_bounds(label).is_some()));
+
+        // The name of a selected line shows whatever room it has.
+        drawn.simulate_keystrokes("secondary-0 secondary--");
+        while drawn.debug_bounds("edge-label-straight").is_some() {
+            drawn.simulate_keystrokes("secondary--");
+        }
+        let cards = ["card-0", "card-1"].map(|card| drawn.debug_bounds(card).unwrap());
+        let middle = point(
+            (cards[0].right() + cards[1].left()) / 2.,
+            cards[0].center().y,
+        );
+        drawn.simulate_click(middle, Default::default());
+        assert!(
+            drawn.debug_bounds("edge-label-straight").is_some(),
+            "{name}"
+        );
+        assert!(drawn.debug_bounds("edge-label-curved").is_none(), "{name}");
+        assert_eq!(board.saved(&drawn), content, "{name}");
+    }
+}
+
+/// Also where no zoom makes room for it between the cards.
+#[gpui_kit::test]
+fn every_line_has_its_name_when_the_board_is_zoomed_all_the_way_in(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Text.\n");
+    start(&Settings::default(), cx);
+    let card = |id: &str, x: i32, y: i32, height: i32| {
+        serde_json::json!({
+            "id": id, "type": "text", "text": "Card",
+            "x": x, "y": y, "width": 300, "height": height,
+        })
+    };
+    let mut heights = Vec::new();
+    for (name, label, to, other) in [
+        (
+            "Long",
+            "is needed before we can start on",
+            "1",
+            (340, 0, 120),
+        ),
+        ("Near", "next", "1", (302, 0, 320)),
+        ("Itself", "again", "0", (340, 0, 120)),
+        // Another app can write more than one line. Here they are one.
+        ("Lines", "one\ntwo", "1", (0, 160, 120)),
+    ] {
+        let content = serde_json::json!({
+            "nodes": [card("0", 0, 0, 120), card("1", other.0, other.1, other.2)],
+            "edges": [{"id": "line", "fromNode": "0", "toNode": to, "label": label}],
+        });
+        let board = Board::open(&root, &format!("{name}.canvas"), &content, cx);
+        let mut drawn = VisualTestContext::from_window(board.record.window, cx);
+        // The space between the cards is in the middle of the pane.
+        drawn.simulate_keystrokes("secondary-0");
+        for _ in 0..16 {
+            drawn.simulate_keystrokes("secondary-=");
+        }
+        // Out until the cards are flat shapes.
+        let mut shown = Vec::new();
+        while let Some(card) = drawn.debug_bounds("card-0") {
+            let label = drawn.debug_bounds("edge-label-line");
+            if let Some(label) = label {
+                heights.push(label.size.height);
+                let covered = label.intersect(&card).size;
+                assert!(
+                    shown.is_empty() || covered.width < px(1.) || covered.height < px(1.),
+                    "{name}, {card:?}, {label:?}"
+                );
+            }
+            shown.push(label.is_some());
+            drawn.simulate_keystrokes("secondary--");
+        }
+        // It is there, and once it is gone it stays away.
+        assert!(shown.len() > 10 && shown[0], "{name}: {shown:?}");
+        assert!(shown.is_sorted_by(|a, b| a >= b), "{name}: {shown:?}");
+        assert_eq!(shown[1], name == "Lines", "{name}: {shown:?}");
+        assert_eq!(board.saved(&drawn), content, "{name}");
+    }
+    assert!(heights.iter().all(|height| *height == heights[0]));
 }
 
 /// Let go at `at`, and move there once more before the next page is drawn.
@@ -1082,6 +1435,7 @@ fn a_name_in_the_tree_is_kept_while_another_window_reads_the_vault(cx: &mut Test
     let field = open
         .workspace
         .read_with(cx, |ws, _| ws.tree_rename_input.clone());
+    open.update(cx, |ws, window, cx| ws.focus_handle.focus(window, cx));
     field.update(cx, |_, cx| cx.emit(InputEvent::Blur));
     assert!(root.join("Renamed.md").is_file());
 }
@@ -1323,21 +1677,45 @@ fn a_right_click_on_a_tab_does_not_reach_the_title_bar(cx: &mut TestAppContext) 
     let tabs = open.workspace.read_with(cx, |ws, _| {
         ws.tab_viewports[&ws.layout.focused()].scroll.clone()
     });
-    let mut goes_on = |position| {
-        cx.update_window(open.record.window, |_, window, cx| {
+    let mut drawn = VisualTestContext::from_window(open.record.window, cx);
+    // Whether the title bar hears of a right click, and the tab opens a menu.
+    let mut click = |decorations, on_tab| {
+        drawn.simulate_window_decorations_change(open.record.window, decorations);
+        drawn.update(|window, _| window.refresh());
+        let tab = tabs.bounds_for_item(0).unwrap().center();
+        let position = match on_tab {
+            true => tab,
+            false => point(tabs.bounds().right() + px(80.), tab.y),
+        };
+        let press = drawn.update(|window, cx| {
             let click = PlatformInput::MouseDown(MouseDownEvent {
                 button: MouseButton::Right,
                 position,
                 click_count: 1,
                 ..Default::default()
             });
-            window.dispatch_event(click, cx).propagate
-        })
-        .unwrap()
+            window.dispatch_event(click, cx)
+        });
+        drawn.run_until_parked();
+        let menu = drawn.update(|window, _| {
+            let contexts = window.context_stack();
+            contexts.iter().any(|context| context.contains("PopupMenu"))
+        });
+        drawn.simulate_keystrokes("escape");
+        drawn.run_until_parked();
+        (press.propagate, menu)
     };
-    let tab = tabs.bounds_for_item(0).unwrap().center();
-    assert!(!goes_on(tab));
-    assert!(goes_on(point(tabs.bounds().right() + px(80.), tab.y)));
+    assert_eq!(click(Decorations::Server, true), (false, true));
+    assert_eq!(click(Decorations::Server, false), (false, true));
+    // The title bar on Linux has a menu of its own, for the window.
+    let own = Decorations::Client {
+        tiling: Default::default(),
+    };
+    assert_eq!(click(own, true), (false, true));
+    // GPUI's test window cannot show that menu.
+    if !cfg!(target_os = "linux") {
+        assert_eq!(click(own, false), (true, false));
+    }
 }
 
 /// The Live view of the note in front.
@@ -1891,9 +2269,10 @@ fn a_question_or_a_list_from_a_link_comes_in_front(cx: &mut TestAppContext) {
             },
             origin: RequestOrigin::Url,
         };
-        cx.update(|cx| match question {
-            true => confirm_cli_write(request, cx),
-            false => show_cli_results(Some(&root), "Open tasks".into(), Vec::new(), cx),
+        let root = root.clone();
+        in_turn(cx, async move |cx| match question {
+            true => confirm_cli_write(request, cx).await,
+            false => show_cli_results(Some(&root), "Open tasks".into(), Vec::new(), cx).await,
         })
         .unwrap();
         cx.run_until_parked();
@@ -1939,6 +2318,269 @@ fn saving_paused_leaves_when_the_conflict_is_solved(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn what_is_not_saved_is_named_until_it_can_be(cx: &mut TestAppContext) {
+    use crate::{external_file::Choice, settings::Language};
+    type Act = fn(&Open, &Path, &mut TestAppContext);
+    let acts: [(Act, &str, &str); 4] = [
+        (
+            |_, _, cx| cx.update(crate::windows::quit),
+            "Could not save before quitting.",
+            "Kunne ikke lagre før avslutning.",
+        ),
+        (
+            |open, _, cx| assert!(!closes(open, cx)),
+            "Could not save before closing. Your changes are still open.",
+            "Kunne ikke lagre før lukking. Endringene dine er fortsatt åpne.",
+        ),
+        (
+            |open, other, cx| {
+                open.update(cx, |ws, window, cx| {
+                    assert!(!ws.open_vault_at(other.to_path_buf(), window, cx))
+                })
+            },
+            "Save your changes before switching vaults.",
+            "Lagre endringene før du bytter hvelv.",
+        ),
+        (
+            |open, _, cx| cx.dispatch_action(open.record.window, super::CloseFolder),
+            "Could not close the folder.",
+            "Kunne ikke lukke mappen.",
+        ),
+    ];
+    let (_other, other) = vault("Other.\n");
+    for (act, en, no) in acts {
+        for (language, said) in [
+            (Language::English, format!("{en} Not saved: Trips/Note.md.")),
+            (
+                Language::Norwegian,
+                format!("{no} Ikke lagret: Trips/Note.md."),
+            ),
+        ] {
+            let (_folder, root) = vault("One line.\n");
+            let note = root.join("Trips/Note.md");
+            std::fs::create_dir(root.join("Trips")).unwrap();
+            std::fs::rename(root.join("Note.md"), &note).unwrap();
+            let settings = Settings {
+                language,
+                ..Default::default()
+            };
+            start(&settings, cx);
+            let open = Open::with(&root, "Trips/Note.md", cx);
+            open.type_text("Mine. ", cx);
+            std::fs::write(&note, "Theirs.\n").unwrap();
+            act(&open, &other, cx);
+            assert_eq!(message(&open, cx).as_ref(), Some(&said));
+
+            let mine = open.text(cx);
+            open.update(cx, |_, window, cx| {
+                open.doc.update(cx, |doc, cx| {
+                    doc.resolve_comparison(&note, &mine, "Theirs.\n", Choice::Local, window, cx)
+                        .unwrap()
+                })
+            });
+            assert_eq!(message(&open, cx), None, "{said}");
+            close(open.record.window, cx);
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn notes_that_are_not_saved_are_named_and_the_rest_counted(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Text.\n");
+    start(&Settings::default(), cx);
+    let open = Open::new(&root, cx);
+    // One without a file is not saved until it has one.
+    open.update(cx, |ws, window, cx| {
+        ws.attach_document(Default::default(), false, window, cx);
+        let new = ws.active_doc().unwrap().clone();
+        new.update(cx, |doc, cx| doc.append_line("New.", window, cx));
+    });
+    let said = "Could not save before closing. Your changes are still open. Not saved: Untitled";
+    assert!(!closes(&open, cx));
+    let alone = message(&open, cx);
+    assert_eq!(alone, Some(format!("{said}.")));
+    // Nothing is left to save in one that was emptied.
+    for (text, says) in [("", None), ("More.", None), ("Even more.", alone)] {
+        open.update(cx, |ws, window, cx| {
+            let new = ws.active_doc().unwrap().clone();
+            new.update(cx, |doc, cx| doc.restore_text(text.into(), window, cx));
+        });
+        assert_eq!(message(&open, cx), says, "{text}");
+        if text == "More." {
+            assert!(!closes(&open, cx));
+        }
+    }
+
+    for name in ["A.md", "B.md", "C.md", "D.md"] {
+        let path = root.join(name);
+        std::fs::write(&path, "Text.\n").unwrap();
+        open.update(cx, |ws, window, cx| {
+            ws.open_document_new_tab(path.clone(), window, cx);
+            let note = ws.active_doc().unwrap().clone();
+            note.update(cx, |doc, cx| doc.append_line("Mine.", window, cx));
+        });
+        std::fs::write(&path, "Theirs.\n").unwrap();
+    }
+    assert!(!closes(&open, cx));
+    let said = format!("{said}, A.md, B.md and 2 more.");
+    assert_eq!(message(&open, cx), Some(said));
+}
+
+/// One card for what is not saved in a note, however often it is told.
+#[gpui_kit::test]
+fn a_refusal_takes_the_place_of_the_one_before(cx: &mut TestAppContext) {
+    use crate::external_file::Choice;
+    let (_folder, root) = vault("One line.\n");
+    let (_other, other) = vault("Other.\n");
+    start(&Settings::default(), cx);
+    let open = Open::new(&root, cx);
+    let window = open.record.window;
+    // What the card says, and how many more wait under it.
+    let cards = |cx: &mut TestAppContext| {
+        let held = open.workspace.read_with(cx, |ws, _| ws.status_held.len());
+        (message(&open, cx).unwrap_or_default(), held)
+    };
+    let one = |said: &str| (said.to_owned(), 0);
+    let conflict = |doc: &Entity<Document>, cx: &mut TestAppContext| {
+        let path = doc.read_with(cx, |doc, _| doc.path.clone());
+        std::fs::write(&path, "Theirs.\n").unwrap();
+        open.update(cx, |_, window, cx| {
+            doc.update(cx, |doc, cx| doc.append_line("Mine.", window, cx))
+        });
+    };
+    let solve = |doc: &Entity<Document>, cx: &mut TestAppContext| {
+        open.update(cx, |_, window, cx| {
+            doc.update(cx, |doc, cx| {
+                let (path, mine) = (doc.path.clone(), doc.editor.read(cx).value());
+                doc.resolve_comparison(&path, &mine, "Theirs.\n", Choice::Local, window, cx)
+                    .unwrap()
+            })
+        })
+    };
+    let paused = "Saving paused. Check the file or save a copy.";
+    conflict(&open.doc, cx);
+    for _ in 0..2 {
+        cx.dispatch_action(window, super::SaveFile);
+        assert_eq!(cards(cx), one(paused));
+        cx.update(crate::windows::quit);
+        let said = "Could not save before quitting. Not saved: Note.md.";
+        assert_eq!(cards(cx), one(said));
+        open.update(cx, |ws, window, cx| {
+            assert!(!ws.open_vault_at(other.clone(), window, cx))
+        });
+        let said = "Save your changes before switching vaults. Not saved: Note.md.";
+        assert_eq!(cards(cx), one(said));
+    }
+
+    // Two notes, and the message is over when both of them can be saved.
+    std::fs::write(root.join("Two.md"), "Two.\n").unwrap();
+    let two = open.update(cx, |ws, window, cx| {
+        ws.open_document_new_tab(root.join("Two.md"), window, cx);
+        ws.active_doc().unwrap().clone()
+    });
+    conflict(&two, cx);
+    let said = "Could not close the folder. Not saved: Note.md, Two.md.";
+    for _ in 0..2 {
+        cx.dispatch_action(window, super::CloseFolder);
+        assert_eq!(cards(cx), one(said));
+    }
+    solve(&open.doc, cx);
+    assert_eq!(cards(cx), one(said));
+    solve(&two, cx);
+    assert_eq!(cards(cx), one(""));
+    cx.dispatch_action(window, super::CloseFolder);
+    let (tabs, vault) = open
+        .workspace
+        .read_with(cx, |ws, cx| (ws.docs.len(), ws.vault.read(cx).root.clone()));
+    assert_eq!((tabs, vault), (0, None));
+    assert_eq!(cards(cx), one(""));
+}
+
+/// Rísta looks at the open notes when another file changes, also after its own
+/// save. This one is as it was on the disk then, and still can't be written.
+#[gpui_kit::test]
+fn a_refusal_stays_until_the_note_is_saved(cx: &mut TestAppContext) {
+    start(&Settings::default(), cx);
+    let (_folder, root) = vault("One line.\n");
+    let (note, other) = (root.join("Note.md"), root.join("Other.md"));
+    std::fs::write(&other, "Other.\n").unwrap();
+    let writable = std::fs::metadata(&note).unwrap().permissions();
+    let mut locked = writable.clone();
+    locked.set_readonly(true);
+    let open = Open::new(&root, cx);
+    let said = "Could not save before closing. Your changes are still open. Not saved: Note.md.";
+    let refuse = |cx: &mut TestAppContext| {
+        open.type_text("Mine. ", cx);
+        std::fs::set_permissions(&note, locked.clone()).unwrap();
+        assert!(!closes(&open, cx));
+        for _ in 0..2 {
+            assert_eq!(message(&open, cx).as_deref(), Some(said));
+            let changed = Some(vec![other.clone()]);
+            open.update(cx, |ws, _, cx| {
+                ws.vault
+                    .update(cx, |_, cx| cx.emit(VaultEvent::Files { changed }))
+            });
+            assert!(!open.doc.read_with(cx, |doc, _| doc.conflict));
+        }
+        std::fs::set_permissions(&note, writable.clone()).unwrap();
+    };
+    refuse(cx);
+    cx.dispatch_action(open.record.window, super::SaveFile);
+    assert_eq!(message(&open, cx), None);
+    assert_eq!(std::fs::read_to_string(&note).unwrap(), open.text(cx));
+
+    // A layout without the note saves it and closes its tab.
+    refuse(cx);
+    open.update(cx, |ws, window, cx| {
+        let mut layout = WindowSession::from_settings(0, ws.settings());
+        layout.editor_session = None;
+        layout.open_tabs = vec![other.to_string_lossy().into()];
+        let manager = cx.global_mut::<crate::windows::WindowManager>();
+        let layouts = &mut manager.settings.workspace_layouts;
+        layouts.insert("Other".into(), layout);
+        ws.load_workspace("Other", window, cx)
+    });
+    assert_eq!(std::fs::read_to_string(&note).unwrap(), open.text(cx));
+    let loaded = message(&open, cx);
+    assert_eq!(loaded.as_deref(), Some("Workspace layout loaded"));
+    open.update(cx, |ws, _, _| ws.put_note_away());
+    assert_eq!(message(&open, cx), None);
+}
+
+/// Its own change is undone, and the file is another by then. Nothing is lost,
+/// but it is that note the window stays open for.
+#[gpui_kit::test]
+fn a_note_that_was_undone_is_named_until_it_is_closed(cx: &mut TestAppContext) {
+    start(&Settings::default(), cx);
+    for (closed, gone) in [("tab", false), ("tab", true), ("folder", false)] {
+        let (_folder, root) = vault("One line.\n");
+        let open = Open::new(&root, cx);
+        let window = open.record.window;
+        open.type_text("Mine. ", cx);
+        match gone {
+            true => std::fs::remove_file(root.join("Note.md")).unwrap(),
+            false => std::fs::write(root.join("Note.md"), "Theirs.\n").unwrap(),
+        }
+        open.update(cx, |_, window, cx| {
+            open.doc.update(cx, |doc, cx| {
+                doc.restore_text("One line.\n".into(), window, cx)
+            })
+        });
+        assert!(!closes(&open, cx));
+        let said = "Could not save before closing. Your changes are still open. \
+                    Not saved: Note.md.";
+        assert_eq!(message(&open, cx).as_deref(), Some(said), "{closed} {gone}");
+        match closed {
+            "tab" => cx.simulate_keystrokes(window, "secondary-w"),
+            _ => cx.dispatch_action(window, super::CloseFolder),
+        }
+        let tabs = open.workspace.read_with(cx, |ws, _| ws.docs.len());
+        assert_eq!((tabs, message(&open, cx)), (0, None), "{closed} {gone}");
+        close(window, cx);
+    }
+}
+
+#[gpui_kit::test]
 fn a_link_says_what_it_saved_in_the_open_note(cx: &mut TestAppContext) {
     let (_folder, root) = vault("One line.\n");
     start(&Settings::default(), cx);
@@ -1955,6 +2597,196 @@ fn a_link_says_what_it_saved_in_the_open_note(cx: &mut TestAppContext) {
             .map(|toast| toast.message().to_string())
     });
     assert_eq!(message.as_deref(), Some("Saved Note.md"));
+}
+
+/// Give the running app what is typed after `rista`. Its window is not drawn in
+/// between, as when it is minimised.
+fn rista(
+    command: &str,
+    root: &Path,
+    args: &[&str],
+    cx: &mut TestAppContext,
+) -> Result<(), crate::cli::CliError> {
+    let mut typed = vec![command.into(), root.as_os_str().to_owned()];
+    typed.extend(args.iter().map(std::ffi::OsString::from));
+    let crate::cli::Startup::Headless(request) = crate::cli::parse_argv(typed).unwrap() else {
+        panic!("{command} opens a window");
+    };
+    cx.update(|cx| crate::windows::execute_cli_write(request, cx))
+        .map(|_| ())
+}
+
+#[gpui_kit::test]
+fn a_command_line_append_reads_what_another_program_wrote_first(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("One line.\n");
+    let note = root.join("Note.md");
+    let saved = || std::fs::read_to_string(&note).unwrap();
+    start(&Settings::default(), cx);
+    let open = Open::new(&root, cx);
+    std::fs::write(&note, "Theirs.\n").unwrap();
+    rista("append", &root, &["Note.md", "Mine.\n"], cx).unwrap();
+    assert_eq!(saved(), "Theirs.\nMine.\n");
+    assert_eq!(open.text(cx), saved());
+
+    // Also when the file has the same size and time as before.
+    let before = std::fs::metadata(&note).unwrap();
+    let same = saved().replace("Theirs", "Others");
+    std::fs::write(&note, &same).unwrap();
+    let file = std::fs::File::options().write(true).open(&note).unwrap();
+    file.set_modified(before.modified().unwrap()).unwrap();
+    let after = std::fs::metadata(&note).unwrap();
+    assert_eq!(
+        (after.len(), after.modified().unwrap()),
+        (before.len(), before.modified().unwrap())
+    );
+    rista("append", &root, &["Note.md", "Yes.\n"], cx).unwrap();
+    assert_eq!(saved(), same + "Yes.\n");
+
+    // A link does the same.
+    std::fs::write(&note, "Theirs again.\n").unwrap();
+    ask_to_append(&open, &note, "More.\n", cx);
+    let mut drawn = VisualTestContext::from_window(open.record.window, cx);
+    let confirm = drawn.debug_bounds("confirm-cli-write").unwrap();
+    drawn.simulate_click(confirm.center(), Default::default());
+    drawn.run_until_parked();
+    assert_eq!(saved(), "Theirs again.\nMore.\n");
+
+    // So does a command that changes the file itself.
+    std::fs::write(&note, "- [ ] Water the roses\n").unwrap();
+    let tasks = crate::cli::Command::Tasks {
+        vault: root.clone(),
+        filter: String::new(),
+    };
+    let listed = crate::cli::run_read_only(&tasks, false).unwrap();
+    let revision = listed[0].rsplit_once('[').unwrap().1.trim_end_matches(']');
+    let done = ["Note.md", "1", "complete", "--expect", revision];
+    rista("task", &root, &done, cx).unwrap();
+    assert!(saved().starts_with("- [x] Water the roses"), "{}", saved());
+    assert_eq!(open.text(cx), saved());
+}
+
+#[gpui_kit::test]
+fn a_command_line_append_says_why_it_cannot(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("One line.\n");
+    let note = root.join("Note.md");
+    start(&Settings::default(), cx);
+    let open = Open::new(&root, cx);
+    open.type_text("Mine. ", cx);
+    let mine = open.text(cx);
+    let mut refused = |reason: &str| {
+        let error = rista("append", &root, &["Note.md", "More.\n"], cx).unwrap_err();
+        assert!(error.english.contains(reason), "{}", error.english);
+    };
+    refused("unsaved");
+    std::fs::write(&note, "Theirs.\n").unwrap();
+    refused("changed on disk");
+    refused("changed on disk");
+    // Neither text is lost, and the note asks which one to keep.
+    assert_eq!(std::fs::read_to_string(&note).unwrap(), "Theirs.\n");
+    assert_eq!(open.text(cx), mine);
+    open.doc.read_with(cx, |doc, _| {
+        assert_eq!(doc.file_state, Some(crate::external_file::State::Conflict))
+    });
+}
+
+/// The draft that is left when the app is stopped while it saves `text`.
+fn cut_off_save(note: &Path, text: &str) {
+    let mut staged = None;
+    let profile = crate::settings::config_dir();
+    crate::external_file::publish(&profile, note, text, || {
+        staged = crate::external_file::drafts(note).into_iter().next();
+        Ok(())
+    })
+    .unwrap();
+    std::fs::write(staged.expect("a draft is staged").1, text).unwrap();
+}
+
+#[gpui_kit::test]
+fn a_draft_from_a_save_that_was_cut_off_is_offered_once(cx: &mut TestAppContext) {
+    use crate::settings::Language;
+    for (language, said) in [
+        (Language::English, "A newer draft of Note.md was kept."),
+        (
+            Language::Norwegian,
+            "Et nyere utkast av Note.md er tatt vare på.",
+        ),
+    ] {
+        let (_folder, root) = vault("Old.\n");
+        let settings = Settings {
+            language,
+            ..Default::default()
+        };
+        start(&settings, cx);
+        cut_off_save(&root.join("Note.md"), "Newer.\n");
+        let open = Open::new(&root, cx);
+        assert_eq!(open.text(cx), "Old.\n");
+        assert_eq!(message(&open, cx).as_deref(), Some(said));
+        // It waits while the person writes, and leads to the draft.
+        open.type_text("More. ", cx);
+        assert_eq!(message(&open, cx).as_deref(), Some(said));
+        let mut drawn = VisualTestContext::from_window(open.record.window, cx);
+        let action = drawn.debug_bounds("status-action").unwrap();
+        drawn.simulate_click(action.center(), Default::default());
+        drawn.run_until_parked();
+        let dialog = open.update(cx, |_, window, cx| window.has_active_dialog(cx));
+        assert!(dialog, "{said}");
+        assert_eq!(message(&open, cx), None);
+        close(open.record.window, cx);
+
+        let again = Open::new(&root, cx);
+        assert_eq!(message(&again, cx), None);
+        close(again.record.window, cx);
+    }
+}
+
+/// At the start one saved note is missing, and another file will not open.
+#[gpui_kit::test]
+fn a_problem_does_not_take_the_offer_of_a_draft_away(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Old.\n");
+    let path = |name: &str| root.join(name).to_string_lossy().into_owned();
+    std::fs::write(root.join("Second.md"), "Text.\n").unwrap();
+    let mut settings = Settings::default();
+    let mut session = WindowSession::from_settings(3, &settings);
+    session.last_vault = Some(root.clone());
+    session.open_tabs = vec![path("Note.md"), path("Third.md"), path("Second.md")];
+    session.active_tab = Some(path("Second.md"));
+    settings.active_window_id = Some(3);
+    settings.window_sessions = vec![session];
+    start(&settings, cx);
+    cut_off_save(&root.join("Note.md"), "Newer.\n");
+    let second = vec![root.join("Second.md")];
+    let open = async |cx: &mut AsyncApp| crate::windows::open_paths_checked(second, cx).await;
+    in_turn(cx, open).unwrap();
+    cx.run_until_parked();
+    let open = Open::of(
+        cx.read(|cx| {
+            let manager = cx.global::<crate::windows::WindowManager>();
+            manager.records[0].clone()
+        }),
+        cx,
+    );
+    let said = |cx: &mut TestAppContext| message(&open, cx).unwrap_or_default();
+    assert!(said(cx).contains("its file is missing"), "{}", said(cx));
+    open.update(cx, |ws, _, _| ws.put_note_away());
+    let offer = "A newer draft of Note.md was kept.";
+    assert_eq!(said(cx), offer);
+    open.update(cx, |ws, _, cx| ws.note_problem("Could not open", cx));
+    assert_eq!(said(cx), "Could not open");
+    open.update(cx, |ws, _, _| ws.put_note_away());
+    assert_eq!(said(cx), offer);
+    open.update(cx, |ws, _, _| ws.put_note_away());
+    assert_eq!(message(&open, cx), None);
+}
+
+#[gpui_kit::test]
+fn opening_page_history_answers_the_offer_of_a_draft(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Old.\n");
+    start(&Settings::default(), cx);
+    cut_off_save(&root.join("Note.md"), "Newer.\n");
+    let open = Open::new(&root, cx);
+    assert!(message(&open, cx).is_some());
+    open.update(cx, |ws, window, cx| ws.show_history(window, cx));
+    assert_eq!(message(&open, cx), None);
 }
 
 /// What a window says in its card.
@@ -2029,6 +2861,7 @@ fn an_open_cell_is_saved_with_the_notes(cx: &mut TestAppContext) {
         ("move the tab", |open, _, cx| {
             let id = open.record.id;
             cx.update(|cx| crate::windows::move_tab_to_new_window(id, None, cx));
+            cx.run_until_parked();
             assert!(open.workspace.read_with(cx, |ws, _| ws.docs.is_empty()));
         }),
         ("open in a new window", |_, _, cx| {
@@ -2346,7 +3179,8 @@ fn a_link_leaves_a_window_to_the_vault_it_waits_for(cx: &mut TestAppContext) {
     };
     start(&settings, cx);
     let mut saved_after = |vault: &Path| {
-        cx.update(|cx| open_cli_vault(vault, None, cx)).unwrap();
+        let vault = vault.to_path_buf();
+        in_turn(cx, async move |cx| open_cli_vault(&vault, None, cx).await).unwrap();
         cx.run_until_parked();
         let first = cx.read(|cx| cx.global::<WindowManager>().records[0].window);
         cx.update_window(first, |_, window, _| window.activate_window())
@@ -2382,7 +3216,7 @@ fn notes(record: &WindowRecord, cx: &mut TestAppContext) -> Vec<String> {
 /// window with the one in front last.
 fn started_by(
     saved: bool,
-    open: impl FnOnce(&mut App) -> Result<(), crate::cli::CliError>,
+    open: impl AsyncFnOnce(&mut AsyncApp) -> Result<(), crate::cli::CliError> + 'static,
     root: &Path,
     cx: &mut TestAppContext,
 ) -> (bool, Vec<Vec<String>>) {
@@ -2405,7 +3239,7 @@ fn started_by(
         settings.window_sessions = vec![session];
     }
     start(&settings, cx);
-    cx.update(open).unwrap();
+    in_turn(cx, open).unwrap();
     cx.run_until_parked();
     let manager = |cx: &App| cx.global::<crate::windows::WindowManager>().records.clone();
     let records = cx.read(manager);
@@ -2428,7 +3262,8 @@ fn a_start_from_a_note_or_a_link_keeps_the_saved_tabs(cx: &mut TestAppContext) {
     }
     std::fs::write(other.join("Far.md"), "Text.\n").unwrap();
     let mut from_file = |saved, path: PathBuf| {
-        started_by(saved, |cx| open_paths_checked(vec![path], cx), &root, cx)
+        let open = async |cx: &mut AsyncApp| open_paths_checked(vec![path], cx).await;
+        started_by(saved, open, &root, cx)
     };
     let tabs = |notes: &[&str]| notes.iter().map(|note| note.to_string()).collect();
     let all = tabs(&["Note.md", "Second.md", "Third.md"]);
@@ -2446,8 +3281,9 @@ fn a_start_from_a_note_or_a_link_keeps_the_saved_tabs(cx: &mut TestAppContext) {
     assert_eq!(from_file(true, other.clone()), (false, vec![tabs(&[])]));
 
     let mut from_link = |saved, vault: &Path, note: &str| {
-        let note = Some(Path::new(note));
-        started_by(saved, |cx| open_cli_vault(vault, note, cx), &root, cx)
+        let (vault, note) = (vault.to_path_buf(), PathBuf::from(note));
+        let open = async move |cx: &mut AsyncApp| open_cli_vault(&vault, Some(&note), cx).await;
+        started_by(saved, open, &root, cx)
     };
     let all = tabs(&["Note.md", "Second.md", "Third.md"]);
     assert_eq!(from_link(true, &root, "Third.md"), (true, vec![all]));
@@ -2466,8 +3302,8 @@ fn a_start_from_a_note_or_a_link_keeps_the_saved_tabs(cx: &mut TestAppContext) {
             },
             origin: crate::cli::RequestOrigin::Terminal,
         };
-        let open = |cx: &mut App| {
-            let response = crate::dispatch_cli_requests(vec![request], cx);
+        let open = async |cx: &mut AsyncApp| {
+            let response = crate::dispatch_cli_requests(vec![request], cx).await;
             response.result.map(drop)
         };
         started_by(true, open, &root, cx)
@@ -2487,9 +3323,10 @@ fn a_closed_window_stays_closed_when_a_link_or_a_note_opens(cx: &mut TestAppCont
     for link in [true, false] {
         let closed = Open::new(&root, cx);
         close(closed.record.window, cx);
-        cx.update(|cx| match link {
-            true => open_cli_vault(&other, None, cx),
-            false => open_paths_checked(vec![other.join("Note.md")], cx),
+        let to = other.clone();
+        in_turn(cx, async move |cx| match link {
+            true => open_cli_vault(&to, None, cx).await,
+            false => open_paths_checked(vec![to.join("Note.md")], cx).await,
         })
         .unwrap();
         cx.run_until_parked();

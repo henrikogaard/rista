@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::accessibility::IconButtonExt;
+use crate::accessibility::{IconButtonExt, Settled};
 use crate::canvas::{CanvasDocument, CanvasFragment, Geometry};
 use crate::dialogs::{DialogExt, DialogSize, Prompt};
 use crate::document::{Document, DocumentEvent};
@@ -191,6 +191,8 @@ struct EdgePaint {
     to_arrow: bool,
     color: String,
     label: Option<String>,
+    /// The two cards it joins, on screen.
+    cards: [Bounds<Pixels>; 2],
 }
 
 fn paint_edge_arrow(window: &mut Window, tip: Point<Pixels>, from: Point<Pixels>, color: Hsla) {
@@ -488,6 +490,52 @@ fn edge_label_center(from: (f32, f32), to: (f32, f32), curved: bool) -> (f32, f3
     )
 }
 
+/// Whether an edge has room for its label: the label covers neither of the two
+/// cards. Where its middle lies on one of them, which no zoom changes, the
+/// `way` from end to end has to be longer than the label. Zoomed all the way
+/// in every label shows, as close cards never get further apart than that.
+fn edge_label_fits(
+    label: Bounds<Pixels>,
+    way: Point<Pixels>,
+    cards: &[Bounds<Pixels>; 2],
+    zoom: f64,
+) -> bool {
+    let long = way.x.abs() >= label.size.width || way.y.abs() >= label.size.height;
+    // For a middle on the border itself. Beside it is half a board unit off.
+    let border = px((zoom * 0.25) as f32);
+    zoom >= MAX_ZOOM
+        || cards.iter().all(|card| {
+            !card.intersects(&label) || (long && card.dilate(border).contains(&label.center()))
+        })
+}
+
+/// How wide the edge labels are. Each text is measured once, not in every
+/// frame, and again when the interface gets another font or size.
+#[derive(Default)]
+struct LabelWidths {
+    font: Option<(Font, Pixels)>,
+    texts: HashMap<String, Pixels>,
+}
+
+impl LabelWidths {
+    fn set_font(&mut self, font: Font, size: Pixels) {
+        let font = Some((font, size));
+        if self.font != font {
+            self.font = font;
+            self.texts.clear();
+        }
+    }
+
+    fn width(&mut self, label: &str, measure: impl FnOnce() -> Pixels) -> Pixels {
+        if let Some(width) = self.texts.get(label) {
+            return *width;
+        }
+        let width = measure();
+        self.texts.insert(label.to_string(), width);
+        width
+    }
+}
+
 /// Zoomed out, cards are painted from the LOD plan. The card being edited
 /// stays a real element so its editor is mounted, drawn over the plan.
 fn card_is_element(lod: bool, editing_id: Option<&str>, id: &str) -> bool {
@@ -600,6 +648,30 @@ fn fitted_viewport(
     Some((zoom, viewport))
 }
 
+/// As far in as a board goes.
+const MAX_ZOOM: f64 = 4.;
+
+/// The zoom and offset one step on, with what is at `fixed` in the pane still
+/// there. `None` at the limit.
+fn zoomed_viewport(
+    old: f64,
+    viewport: Point<f64>,
+    factor: f64,
+    fixed: Point<Pixels>,
+) -> Option<(f64, Point<f64>)> {
+    let zoom = (old * factor).clamp(0.05, MAX_ZOOM);
+    let keep = |fixed: Pixels, offset: f64| {
+        let fixed = f64::from(fixed);
+        fixed - (fixed - offset) / old * zoom
+    };
+    (zoom != old).then(|| {
+        (
+            zoom,
+            point(keep(fixed.x, viewport.x), keep(fixed.y, viewport.y)),
+        )
+    })
+}
+
 pub(crate) struct CanvasView {
     focus_handle: FocusHandle,
     document: WeakEntity<Document>,
@@ -611,6 +683,7 @@ pub(crate) struct CanvasView {
     source: String,
     model: Option<CanvasDocument>,
     lod_cache: crate::canvas_lod::LodCache,
+    label_widths: LabelWidths,
     error: Option<String>,
     text_views: HashMap<String, Entity<TextViewState>>,
     text_sources: HashMap<String, String>,
@@ -736,6 +809,7 @@ impl CanvasView {
             source: String::new(),
             model: None,
             lod_cache: Default::default(),
+            label_widths: Default::default(),
             error: None,
             text_views: HashMap::new(),
             text_sources: HashMap::new(),
@@ -1290,7 +1364,13 @@ impl CanvasView {
                 }
             });
         let focus = state.read(cx).focus_handle(cx);
-        let focus_subscription = cx.on_focus_out(&focus, window, |this, _, _, cx| {
+        let focus_subscription = cx.on_focus_out(&focus, window, |this, _, window, cx| {
+            // On Linux the menu of the text is drawn in the window, and has
+            // the keyboard while it is open.
+            let editing = this.editing.as_ref().map(|edit| edit.state.read(cx));
+            if editing.is_some_and(|text| text.has_selection_focus(window, cx)) {
+                return;
+            }
             this.editing = None;
             this.source_revision = None;
             this.sync_source(cx);
@@ -1620,8 +1700,12 @@ impl CanvasView {
                 .overflow_y_scroll();
             for (index, ((_, en, nb), (_, input))) in fields.iter().zip(&inputs).enumerate() {
                 let options = &choices[index];
+                let name = language.text(en, nb);
                 let control = if options.is_empty() {
-                    Input::new(input).appearance(true).into_any_element()
+                    Input::new(input)
+                        .aria_label(name)
+                        .appearance(true)
+                        .into_any_element()
                 } else {
                     let selected = input.read(cx).value().to_string();
                     let label = options
@@ -1633,8 +1717,10 @@ impl CanvasView {
                     let options = options.clone();
                     Button::new(("canvas-inspector-choice", index))
                         .w_full()
+                        .accessibility_label(format!("{name} · {label}"))
                         .label(label)
-                        .dropdown_menu(move |mut menu, _, _| {
+                        .dropdown_menu(move |menu, _, _| {
+                            let mut menu = menu.accessibility_label(name);
                             for (value, label) in &options {
                                 let value = value.clone();
                                 let input = input.clone();
@@ -1654,16 +1740,12 @@ impl CanvasView {
                 body = body.child(
                     v_flex()
                         .gap_1()
-                        .child(
-                            div()
-                                .text_caption()
-                                .child(language.text(en, nb).to_string()),
-                        )
+                        .child(div().text_caption().child(name))
                         .child(control),
                 );
             }
             dialog
-                .named_dialog(
+                .named_form(
                     language.text("Canvas selection", "Canvas-utvalg"),
                     DialogSize::Small,
                     language,
@@ -2101,7 +2183,8 @@ impl CanvasView {
                 },
             )
         };
-        let menu = menu.item(row(
+        let name = language.text("Card", "Kort");
+        let menu = menu.accessibility_label(name).item(row(
             I::SquarePen,
             "Edit",
             "Rediger",
@@ -2146,13 +2229,18 @@ impl CanvasView {
             .unwrap_or_else(|| self.center_world(window))
     }
 
-    fn center_world(&self, window: &Window) -> (i64, i64) {
-        let bounds = self.bounds.get();
-        let size = if bounds.size.width > px(0.) && bounds.size.height > px(0.) {
-            bounds.size
+    /// The size of the board's own pane, or the window's until it is measured.
+    fn pane_size(&self, window: &Window) -> Size<Pixels> {
+        let size = self.bounds.get().size;
+        if size.width > px(0.) && size.height > px(0.) {
+            size
         } else {
             window.viewport_size()
-        };
+        }
+    }
+
+    fn center_world(&self, window: &Window) -> (i64, i64) {
+        let size = self.pane_size(window);
         (
             ((f64::from(size.width) * 0.5 - self.viewport.x) / self.zoom).round() as i64 - 140,
             ((f64::from(size.height) * 0.5 - self.viewport.y) / self.zoom).round() as i64 - 90,
@@ -2169,6 +2257,7 @@ impl CanvasView {
                 .to_string(),
         );
         let _ = error;
+        crate::dialogs::count_refusal(cx);
         cx.notify();
     }
 
@@ -2187,6 +2276,15 @@ impl CanvasView {
         let key = event.keystroke.key.as_str();
         let modifiers = event.keystroke.modifiers;
         if key == "escape" {
+            // With nothing to leave, the key is for the rest of the window.
+            if self.focus_handle.is_focused(window)
+                && self.drag.is_none()
+                && !self.space_down
+                && self.editing.is_none()
+                && self.search_query.is_none()
+            {
+                return;
+            }
             self.drag = None;
             self.space_down = false;
             self.editing = None;
@@ -2202,7 +2300,7 @@ impl CanvasView {
             cx.notify();
             return;
         }
-        if self.editing.is_some() && modifiers.secondary() && matches!(key, "enter" | "return") {
+        if self.editing.is_some() && modifiers.secondary(cx) && matches!(key, "enter" | "return") {
             self.finish_inline_edit(window, cx);
             cx.stop_propagation();
             return;
@@ -2224,7 +2322,7 @@ impl CanvasView {
         if !self.focus_handle.is_focused(window) && window.has_focused_input(cx) {
             return;
         }
-        if !modifiers.secondary() && !self.selected.is_empty() {
+        if !modifiers.secondary(cx) && !self.selected.is_empty() {
             let distance = if modifiers.shift { 10 } else { 1 };
             let (dx, dy) = match key {
                 "left" => (-distance, 0),
@@ -2248,45 +2346,43 @@ impl CanvasView {
             self.space_down = true;
             return;
         }
-        if modifiers.secondary() && (key == "+" || key == "=") {
-            self.zoom_by(1.2);
+        if modifiers.secondary(cx) && (key == "+" || key == "=") {
+            self.zoom_step(1.2, window, cx);
             cx.stop_propagation();
-            cx.notify();
             return;
         }
-        if modifiers.secondary() && key == "-" {
-            self.zoom_by(1. / 1.2);
+        if modifiers.secondary(cx) && key == "-" {
+            self.zoom_step(1. / 1.2, window, cx);
             cx.stop_propagation();
-            cx.notify();
             return;
         }
-        if modifiers.secondary() && key == "0" {
+        if modifiers.secondary(cx) && key == "0" {
             self.fit_selection(false, window, cx);
             cx.stop_propagation();
             return;
         }
-        if modifiers.secondary() && key.eq_ignore_ascii_case("d") && !self.selected.is_empty() {
+        if modifiers.secondary(cx) && key.eq_ignore_ascii_case("d") && !self.selected.is_empty() {
             self.duplicate_selected(window, cx);
             cx.stop_propagation();
             return;
         }
-        if modifiers.secondary() && key.eq_ignore_ascii_case("c") {
+        if modifiers.secondary(cx) && key.eq_ignore_ascii_case("c") {
             self.copy_selected(cx);
             cx.stop_propagation();
             return;
         }
-        if modifiers.secondary() && key.eq_ignore_ascii_case("x") {
+        if modifiers.secondary(cx) && key.eq_ignore_ascii_case("x") {
             self.copy_selected(cx);
             self.delete_selected(window, cx);
             cx.stop_propagation();
             return;
         }
-        if modifiers.secondary() && key.eq_ignore_ascii_case("v") {
+        if modifiers.secondary(cx) && key.eq_ignore_ascii_case("v") {
             self.paste(window, cx);
             cx.stop_propagation();
             return;
         }
-        if modifiers.secondary() && key.eq_ignore_ascii_case("a") {
+        if modifiers.secondary(cx) && key.eq_ignore_ascii_case("a") {
             if let Some(model) = &self.model {
                 self.selected = model
                     .nodes()
@@ -2327,7 +2423,7 @@ impl CanvasView {
                 }
                 cx.stop_propagation();
             }
-        } else if modifiers.secondary() && key.eq_ignore_ascii_case("z") {
+        } else if modifiers.secondary(cx) && key.eq_ignore_ascii_case("z") {
             if let Some(document) = self.document.upgrade() {
                 let redo = modifiers.shift;
                 document.update(cx, |document, cx| {
@@ -2547,6 +2643,7 @@ impl CanvasView {
         cx: &mut Context<Self>,
     ) {
         self.status = Some(self.language.text(english, norwegian).to_string());
+        crate::dialogs::count_refusal(cx);
         cx.notify();
     }
 
@@ -2558,12 +2655,19 @@ impl CanvasView {
         }
     }
 
-    fn zoom_by(&mut self, factor: f64) {
-        let zoom = (self.zoom * factor).clamp(0.05, 4.);
-        if zoom != self.zoom {
+    /// Zooms around `fixed`, a point in the pane.
+    fn zoom_by(&mut self, factor: f64, fixed: Point<Pixels>, cx: &mut Context<Self>) {
+        if let Some((zoom, viewport)) = zoomed_viewport(self.zoom, self.viewport, factor, fixed) {
             self.board_fit = BoardFit::Manual;
             self.zoom = zoom;
+            self.viewport = viewport;
+            cx.notify();
         }
+    }
+
+    /// The keys and the menu have no pointer, so they zoom around the middle.
+    fn zoom_step(&mut self, factor: f64, window: &Window, cx: &mut Context<Self>) {
+        self.zoom_by(factor, self.pane_size(window).center(), cx);
     }
 
     fn fit_selection(&mut self, selected_only: bool, window: &Window, cx: &mut Context<Self>) {
@@ -2576,12 +2680,7 @@ impl CanvasView {
                 .into_iter()
                 .collect::<HashSet<_>>()
         });
-        let bounds = self.bounds.get();
-        let size = if bounds.size.width > px(0.) && bounds.size.height > px(0.) {
-            bounds.size
-        } else {
-            window.viewport_size()
-        };
+        let size = self.pane_size(window);
         if let Some((zoom, viewport)) = fitted_viewport(model, ids.as_ref(), size, 2.) {
             self.board_fit = if selected_only {
                 BoardFit::Manual
@@ -2594,8 +2693,12 @@ impl CanvasView {
         }
     }
 
-    fn frame(&self, cx: &mut Context<Self>) -> Div {
+    fn frame(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let name = self.document.upgrade().map(|doc| doc.read(cx).file_name());
         v_flex()
+            .id("canvas")
+            .role(Role::Group)
+            .aria_label(name.unwrap_or_default())
             .size_full()
             .track_focus(&self.focus_handle)
             .key_context("CanvasBoard")
@@ -2617,7 +2720,7 @@ impl CanvasView {
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape"
                     || (this.editing.is_some()
-                        && event.keystroke.modifiers.secondary()
+                        && event.keystroke.modifiers.secondary(cx)
                         && matches!(event.keystroke.key.as_str(), "enter" | "return"))
                 {
                     this.on_key_down(event, window, cx);
@@ -2629,8 +2732,7 @@ impl CanvasView {
                     cx.propagate();
                     return;
                 }
-                this.zoom_by(1.2);
-                cx.notify();
+                this.zoom_step(1.2, window, cx);
             }))
             .on_action(
                 cx.listener(|this, _: &crate::actions::ZoomOut, window, cx| {
@@ -2638,8 +2740,7 @@ impl CanvasView {
                         cx.propagate();
                         return;
                     }
-                    this.zoom_by(1. / 1.2);
-                    cx.notify();
+                    this.zoom_step(1. / 1.2, window, cx);
                 }),
             )
             .on_action(
@@ -2827,7 +2928,20 @@ impl CanvasView {
                 .as_ref()
                 .filter(|editing| editing.node_id == id)
             {
-                card = card.child(Editor::new(&editing.state).h_full().appearance(false));
+                let (state, language) = (editing.state.clone(), self.language);
+                let editor = Editor::new(&editing.state)
+                    .aria_label(self.language.text("Card text", "Korttekst"))
+                    .context_menu(move |menu, _, cx| {
+                        crate::app::source_menu::text(menu, state.read(cx), language)
+                    })
+                    .h_full()
+                    .appearance(false);
+                // Its menu opens on the release, and the board's on the press.
+                let text = div()
+                    .size_full()
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                    .child(editor);
+                card = card.child(text);
             } else if let Some(state) = self.text_views.get(id) {
                 card = card.child(
                     TextView::new(state)
@@ -3119,34 +3233,36 @@ impl Render for CanvasView {
                 let row = |icon, en, nb, run: fn(&mut Self, &mut Window, &mut Context<Self>)| {
                     menu_row(&add_view, icon, language.text(en, nb), run)
                 };
-                menu.item(row(
-                    assets::IconName::SquarePen,
-                    "Text card",
-                    "Tekstkort",
-                    Self::add_text,
-                ))
-                .item(row(
-                    assets::IconName::FileText,
-                    "File card…",
-                    "Filkort…",
-                    Self::pick_canvas_file,
-                ))
-                .item(row(
-                    assets::IconName::Link2,
-                    "Link card…",
-                    "Lenkekort…",
-                    Self::add_link,
-                ))
-                .item(if has_selection {
-                    row(
-                        assets::IconName::Group,
-                        "Group selection",
-                        "Grupper utvalg",
-                        Self::add_group,
-                    )
-                } else {
-                    row(assets::IconName::Group, "Group", "Gruppe", Self::add_group)
-                })
+                let name = language.text("Add", "Legg til");
+                menu.accessibility_label(name)
+                    .item(row(
+                        assets::IconName::SquarePen,
+                        "Text card",
+                        "Tekstkort",
+                        Self::add_text,
+                    ))
+                    .item(row(
+                        assets::IconName::FileText,
+                        "File card…",
+                        "Filkort…",
+                        Self::pick_canvas_file,
+                    ))
+                    .item(row(
+                        assets::IconName::Link2,
+                        "Link card…",
+                        "Lenkekort…",
+                        Self::add_link,
+                    ))
+                    .item(if has_selection {
+                        row(
+                            assets::IconName::Group,
+                            "Group selection",
+                            "Grupper utvalg",
+                            Self::add_group,
+                        )
+                    } else {
+                        row(assets::IconName::Group, "Group", "Gruppe", Self::add_group)
+                    })
             });
         let overflow = Button::new("canvas-commands")
             .ghost()
@@ -3170,6 +3286,9 @@ impl Render for CanvasView {
                     .disabled(selection_count < cards)
                 };
                 let menu = menu
+                    .accessibility_label(
+                        language.text("Selection actions", "Handlinger for utvalg"),
+                    )
                     .item(row(
                         I::SlidersHorizontal,
                         "Edit selection…",
@@ -3359,7 +3478,11 @@ impl Render for CanvasView {
                             .overflow_hidden()
                             .text_caption()
                             .text_color(theme.warning)
-                            .child(status),
+                            .child(status.clone())
+                            .child(Settled::new(
+                                ("canvas-status", crate::dialogs::refusals(cx)),
+                                status,
+                            )),
                     )
                 });
 
@@ -3428,6 +3551,18 @@ impl Render for CanvasView {
         } else {
             None
         };
+        let on_screen = |geometry: Geometry| {
+            Bounds::new(
+                point(
+                    px(self.world_to_screen(geometry.x as f64)),
+                    px(self.world_to_screen_y(geometry.y as f64)),
+                ),
+                size(
+                    px((geometry.width as f64 * self.zoom) as f32),
+                    px((geometry.height as f64 * self.zoom) as f32),
+                ),
+            )
+        };
         let edge_specs = model
             .edges()
             .iter()
@@ -3465,7 +3600,9 @@ impl Render for CanvasView {
                     label: edge["label"]
                         .as_str()
                         .filter(|label| !label.is_empty())
-                        .map(str::to_string),
+                        // It is one row, also when the file has line breaks.
+                        .map(|label| label.replace('\n', " ")),
+                    cards: [on_screen(from_geometry), on_screen(to_geometry)],
                 })
             })
             .collect::<Vec<_>>();
@@ -3619,6 +3756,12 @@ impl Render for CanvasView {
                 }
             },
         );
+        let mut label_style = window.text_style();
+        label_style.font_size = ui.caption.into();
+        label_style.font_weight = FontWeight::MEDIUM;
+        self.label_widths.set_font(label_style.font(), ui.caption);
+        let rem = window.rem_size();
+        let label_height = label_style.line_height_in_pixels(rem);
         let edge_labels = edge_specs
             .iter()
             .filter_map(|edge| {
@@ -3628,6 +3771,22 @@ impl Render for CanvasView {
                     (edge.to.x as f32, edge.to.y as f32),
                     edge.curved,
                 );
+                let width = self.label_widths.width(label, || {
+                    let text = SharedString::from(label.clone());
+                    let run = label_style.to_run(text.len());
+                    let text_system = window.text_system();
+                    text_system.shape_line(text, ui.caption, &[run], None).width
+                });
+                // `px_1` at both ends, and no wider than the row below.
+                let width = (width + rem * 0.5).min(px(200.));
+                let bounds = Bounds::centered_at(point(px(x), px(y)), size(width, label_height));
+                let way = edge.to - edge.from;
+                let way = point(px(way.x as f32), px(way.y as f32));
+                if !self.selected.contains(&edge.id)
+                    && !edge_label_fits(bounds, way, &edge.cards, self.zoom)
+                {
+                    return None;
+                }
                 // A wide, empty row centres the label on the edge's midpoint,
                 // which lies between the card borders the edge is anchored to.
                 Some(
@@ -3643,6 +3802,7 @@ impl Render for CanvasView {
                         .child(
                             div()
                                 .id(format!("canvas-edge-label-{}", edge.id))
+                                .debug_selector(|| format!("edge-label-{}", edge.id))
                                 .px_1()
                                 .rounded(theme.radius)
                                 .bg(theme.background)
@@ -3947,7 +4107,7 @@ impl Render for CanvasView {
                     cx.notify();
                 }),
             )
-            .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, _, cx| {
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
                 this.pan_by(event.delta.pixel_delta(px(20.)));
                 cx.notify();
             }))
@@ -3959,17 +4119,8 @@ impl Render for CanvasView {
                 {
                     return;
                 }
-                let old = this.zoom;
-                this.zoom_by(1. + f64::from(event.delta));
-                if this.zoom == old {
-                    return;
-                }
                 let position = this.window_to_board(event.position);
-                let world_x = (f64::from(position.x) - this.viewport.x) / old;
-                let world_y = (f64::from(position.y) - this.viewport.y) / old;
-                this.viewport.x = f64::from(position.x) - world_x * this.zoom;
-                this.viewport.y = f64::from(position.y) - world_y * this.zoom;
-                cx.notify();
+                this.zoom_by(1. + f64::from(event.delta), position, cx);
             }))
             .on_mouse_down(
                 MouseButton::Right,
@@ -3984,7 +4135,7 @@ impl Render for CanvasView {
                                 - 90,
                         ));
                     }
-                    // A card being edited keeps the menu it had: its editor's.
+                    // Around the text of a card being edited is the board's menu.
                     let editing = this.editing.as_ref().map(|edit| &edit.node_id);
                     this.context_card = card.filter(|id| editing != Some(id));
                 }),
@@ -4122,7 +4273,7 @@ impl Render for CanvasView {
                         |icon, en, nb, run: fn(&mut Self, &mut Window, &mut Context<Self>)| {
                             menu_row(&view, icon, language.text(en, nb), run)
                         };
-                    menu.item(row(
+                    menu.accessibility_label("Canvas").item(row(
                         assets::IconName::SquarePen,
                         "Add text card",
                         "Legg til tekstkort",
@@ -4171,10 +4322,11 @@ impl Drop for CanvasView {
 mod tests {
     use super::{
         canvas_file_reference, canvas_markdown_excerpt, canvas_node_matches_search,
-        card_is_element, edge_hit, edge_label_center, sketch_label, take_finished_drag, BoardFit,
-        CanvasDocument, Drag, FinishedDrag,
+        card_is_element, edge_hit, edge_label_center, edge_label_fits, sketch_label,
+        take_finished_drag, zoomed_viewport, BoardFit, CanvasDocument, Drag, FinishedDrag,
+        LabelWidths, MAX_ZOOM,
     };
-    use gpui_kit::{point, px, size};
+    use gpui_kit::{font, point, px, size, Bounds};
 
     #[test]
     fn a_card_in_a_drawing_is_told_by_its_first_words() {
@@ -4245,6 +4397,87 @@ mod tests {
         // The S-curve is symmetric, so its middle is the chord's middle.
         let (x, y) = edge_label_center((0., 0.), (200., 100.), true);
         assert!((x - 100.).abs() < 0.01 && (y - 50.).abs() < 0.01);
+    }
+
+    #[test]
+    fn an_edge_label_needs_room_beside_or_between_its_cards() {
+        // Cards of 100 by 60 at these places, and a label of 40 by 18 on the
+        // middle of the line from the one to the other.
+        let fits = |from: (f32, f32), to: (f32, f32), cards: [(f32, f32); 2]| {
+            let (from, to) = (point(px(from.0), px(from.1)), point(px(to.0), px(to.1)));
+            let label = Bounds::centered_at((from + to) * 0.5, size(px(40.), px(18.)));
+            let cards =
+                cards.map(|(x, y)| Bounds::new(point(px(x), px(y)), size(px(100.), px(60.))));
+            assert!(edge_label_fits(label, to - from, &cards, MAX_ZOOM));
+            edge_label_fits(label, to - from, &cards, 1.)
+        };
+        let beside = |gap: f32, down: f32| {
+            let to = (100. + gap, 30. + down);
+            fits((100., 30.), to, [(0., 0.), (100. + gap, down)])
+        };
+        assert!(beside(40., 0.));
+        assert!(!beside(39., 0.));
+        // A longer way that goes down between them does not help at once.
+        assert!(!beside(15., 40.));
+        assert!(beside(15., 80.));
+        // One above the other.
+        assert!(fits((50., 60.), (50., 78.), [(0., 0.), (0., 78.)]));
+        assert!(!fits((50., 60.), (50., 77.), [(0., 0.), (0., 77.)]));
+        // The middle is on the border of a card, or on the card itself, and is
+        // there at every zoom. Then only the way counts.
+        assert!(fits((100., 30.), (100., 70.), [(0., 0.), (0., 40.)]));
+        assert!(fits((0., 30.), (140., 30.), [(0., 0.), (140., 0.)]));
+        assert!(!fits((60., 30.), (80., 30.), [(0., 0.), (20., 0.)]));
+
+        // Beside a higher card. Zooming in never takes the label away.
+        for (gap, first) in [(0., 0), (1., 4), (2., 4), (40., 2)] {
+            let fits = [0.37, 0.54, 1.2, 3.9, 4.].map(|zoom| {
+                let at = |x: f32, y: f32| point(px(x), px(y)) * zoom as f32;
+                let (from, to) = (at(300., 60.), at(300. + gap, 160.));
+                let label = Bounds::centered_at((from + to) * 0.5, size(px(40.), px(18.)));
+                let cards = [
+                    Bounds::from_corners(at(0., 0.), at(300., 120.)),
+                    Bounds::from_corners(at(300. + gap, 0.), at(600. + gap, 320.)),
+                ];
+                edge_label_fits(label, to - from, &cards, zoom)
+            });
+            assert_eq!(fits, [0, 1, 2, 3, 4].map(|step| step >= first), "{gap}");
+        }
+    }
+
+    #[test]
+    fn an_edge_label_is_measured_once_for_each_font_and_size() {
+        let mut widths = LabelWidths::default();
+        let mut measured = 0;
+        for (name, size) in [("One", 11.), ("One", 11.), ("One", 18.), ("Two", 18.)] {
+            for _frame in 0..3 {
+                widths.set_font(font(name), px(size));
+                for label in ["a", "b", "a"] {
+                    let width = widths.width(label, || {
+                        measured += 1;
+                        px(size)
+                    });
+                    assert_eq!(width, px(size));
+                }
+            }
+        }
+        assert_eq!(measured, 2 * 3);
+    }
+
+    #[test]
+    fn a_zoom_keeps_its_point_and_stops_at_the_limits() {
+        let (viewport, fixed) = (point(80., -40.), point(px(300.), px(200.)));
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        // 220 and 240 board units from the board's own zero.
+        let (zoom, moved) = zoomed_viewport(1., viewport, 1.2, fixed).unwrap();
+        assert!(near(zoom, 1.2) && near(moved.x, 36.) && near(moved.y, -88.));
+        let (back, there) = zoomed_viewport(zoom, moved, 1. / 1.2, fixed).unwrap();
+        assert!(near(back, 1.) && near(there.x, 80.) && near(there.y, -40.));
+        // The last step is shorter, and then there is none.
+        let (zoom, moved) = zoomed_viewport(0.0625, viewport, 0.5, fixed).unwrap();
+        assert!(near(zoom, 0.05) && near(moved.x, 124.) && near(moved.y, 8.));
+        assert_eq!(zoomed_viewport(0.05, viewport, 1. / 1.2, fixed), None);
+        assert_eq!(zoomed_viewport(4., viewport, 1.2, fixed), None);
     }
 
     #[test]

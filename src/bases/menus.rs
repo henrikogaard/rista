@@ -416,6 +416,7 @@ pub(super) fn add_view_menu(
     taken: &[String],
     lang: Language,
 ) -> PopupMenu {
+    let menu = menu.accessibility_label(lang.text("Add view", "Legg til visning"));
     VIEW_KINDS.iter().fold(menu, |menu, &(en, nb, kind)| {
         let this = this.clone();
         let taken = taken.to_vec();
@@ -555,6 +556,7 @@ impl ViewMenu {
         };
 
         let menu = menu
+            .accessibility_label(name.clone())
             .item(
                 PopupMenuItem::new(lang.text("Rename view…", "Gi visningen nytt navn…"))
                     .icon(IconName::SquarePen)
@@ -969,6 +971,7 @@ impl ColumnMenu {
                 })
         };
         let menu = menu
+            .accessibility_label(self.heading.clone())
             .item(sort(
                 lang.text("Sort ascending", "Sorter stigende"),
                 IconName::ArrowDownAZ,
@@ -1223,6 +1226,7 @@ pub(super) fn add_column_menu(
 ) -> PopupMenu {
     let rows = column_choices(available, lang, |column| (Some(column.clone()), false));
     let menu = menu
+        .accessibility_label(lang.text("Add column", "Legg til kolonne"))
         .item(
             PopupMenuItem::new(lang.text("New formula…", "Ny formel…"))
                 .icon(IconName::SquareFunction)

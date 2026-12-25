@@ -3,6 +3,7 @@
 use super::*;
 use crate::actions::OpenCommandPalette;
 use crate::settings::{Language, ViewMode};
+use crate::workspace_design::Density;
 use crate::workspace_presets::{Kind, Preset};
 use gpui_kit::accesskit::Node;
 use gpui_kit::{
@@ -24,7 +25,7 @@ pub(super) fn focused(
 }
 
 /// Press and let go of a key, as a control under the keyboard needs.
-pub(super) fn press(window: AnyWindowHandle, key: &str, cx: &mut TestAppContext) {
+pub(super) fn press(window: AnyWindowHandle, key: &'static str, cx: &mut TestAppContext) {
     let keystroke = Keystroke::parse(key).unwrap();
     let mut cx = VisualTestContext::from_window(window, cx);
     cx.simulate_event(KeyDownEvent {
@@ -72,6 +73,7 @@ fn tab_goes_around_settings_and_stays_there(cx: &mut TestAppContext) {
         let search = focused(window, cx).unwrap();
         assert!(shown.searching(cx));
         let mut stops = Vec::new();
+        let mut languages = false;
         loop {
             cx.simulate_keystrokes(window, "tab");
             let stop = focused(window, cx).expect("Tab always lands somewhere");
@@ -80,13 +82,15 @@ fn tab_goes_around_settings_and_stays_there(cx: &mut TestAppContext) {
             }
             assert!(!stops.contains(&stop), "Tab comes back to the search first");
             stops.push(stop);
+            languages |= shown.update(cx, |view, window, cx| {
+                view.spell_choice_focus.contains_focused(window, cx)
+            });
         }
         // Every category and the controls of the page are on the way.
         let categories = shown.update(cx, |view, _, _| view.categories().len());
         assert!(stops.len() > categories);
-        if category == Category::Editor && crate::spellcheck::is_supported() {
-            let languages = shown.update(cx, |view, _, _| view.spell_system_focus.clone());
-            assert!(stops.contains(&languages));
+        if category == Category::Editor {
+            assert_eq!(languages, crate::spellcheck::is_supported());
         }
         for stop in stops.iter().rev() {
             cx.simulate_keystrokes(window, "shift-tab");
@@ -168,6 +172,122 @@ fn the_keyboard_is_never_lost_in_settings(cx: &mut TestAppContext) {
         cx.notify();
     });
     assert!(shown.searching(cx));
+}
+
+#[gpui_kit::test]
+fn a_key_that_opens_settings_shows_where_the_keyboard_is(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Work");
+    start(&Settings::default(), cx);
+    let open = Open::new(&root, cx);
+    let ring = |shown: &Shown, cx: &mut TestAppContext| {
+        assert!(!shown.searching(cx), "the page has the keyboard");
+        shown.update(cx, |_, window, _| window.last_input_was_keyboard())
+    };
+    let click = |window, cx: &mut TestAppContext| {
+        let at = gpui_kit::point(px(1.), px(1.));
+        VisualTestContext::from_window(window, cx).simulate_click(at, Default::default());
+    };
+    let by_key = |cx: &mut TestAppContext| {
+        cx.simulate_keystrokes(open.window, "secondary-k");
+        cx.simulate_input(open.window, "Writing typography");
+        frames(open.window, cx);
+        cx.simulate_keystrokes(open.window, "enter");
+        frames(open.window, cx);
+        let shown = open.shown(cx).expect("Settings have a window");
+        frames(shown.0.window, cx);
+        shown
+    };
+    let point_at = |x: f32, cx: &mut TestAppContext| {
+        let at = gpui_kit::point(px(x), px(300.));
+        let window = open.shown(cx).unwrap().0.window;
+        VisualTestContext::from_window(window, cx).simulate_mouse_move(
+            at,
+            None,
+            Default::default(),
+        );
+    };
+    let shown = by_key(cx);
+    assert!(ring(&shown, cx));
+    // The window is told where the pointer rests, and then it moves.
+    point_at(300., cx);
+    assert!(ring(&shown, cx));
+    point_at(301., cx);
+    assert!(!ring(&shown, cx));
+    // The same page again, after the pointer was used in Settings.
+    click(shown.0.window, cx);
+    assert!(!ring(&shown, cx));
+    assert!(ring(&by_key(cx), cx));
+    point_at(302., cx);
+    assert!(ring(&shown, cx));
+    // After a key or a click in it, the first move counts.
+    by_key(cx);
+    press(shown.0.window, "shift-f20", cx);
+    point_at(303., cx);
+    assert!(!ring(&shown, cx));
+    by_key(cx);
+    click(shown.0.window, cx);
+    point_at(304., cx);
+    assert!(!ring(&shown, cx));
+    close(shown.0.window, cx);
+    // A button in the workspace.
+    click(open.window, cx);
+    let shown = open.settings(Some(Target::Category(Category::Editor)), cx);
+    frames(shown.0.window, cx);
+    assert!(!ring(&shown, cx));
+    point_at(305., cx);
+    assert!(!ring(&shown, cx));
+}
+
+#[gpui_kit::test]
+fn an_arrow_and_space_make_a_choice(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Work");
+    start(&Settings::default(), cx);
+    let open = Open::new(&root, cx);
+    let shown = open.settings(None, cx);
+    let window = shown.0.window;
+    let density = |cx: &TestAppContext| open.workspace.read_with(cx, |ws, _| ws.settings().density);
+    assert_eq!(density(cx), Density::Compact);
+    cx.simulate_input(window, "density");
+    cx.simulate_keystrokes(window, "enter");
+    frames(window, cx);
+    cx.simulate_keystrokes(window, "right");
+    press(window, "space", cx);
+    cx.run_until_parked();
+    assert_eq!(density(cx), Density::Comfortable);
+}
+
+/// The list goes away with the last chosen language, and the button that
+/// removed it too.
+#[cfg(target_os = "macos")]
+#[gpui_kit::test]
+fn the_keyboard_stays_at_the_languages_when_the_last_one_is_removed(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Work");
+    let settings = Settings {
+        spellcheck_languages: vec!["xx".into()],
+        ..Default::default()
+    };
+    start(&settings, cx);
+    let open = Open::new(&root, cx);
+    let shown = open.settings(Some(Target::Category(Category::Editor)), cx);
+    let window = shown.0.window;
+    shown.update(cx, |view, window, cx| {
+        (view.spell_language_search).update(cx, |input, cx| input.focus(window, cx));
+    });
+    frames(window, cx);
+    cx.simulate_keystrokes(window, "tab");
+    press(window, "space", cx);
+    frames(window, cx);
+    let (at_choice, left) = shown.update(cx, |view, window, _| {
+        let left = view.settings_cache.spellcheck_languages.clone();
+        (view.spell_choice_focus.is_focused(window), left)
+    });
+    assert!(at_choice && left.is_empty(), "{left:?}");
+    // Tab goes on from there, to the choice itself.
+    cx.simulate_keystrokes(window, "tab");
+    assert!(shown.update(cx, |view, window, cx| {
+        view.spell_choice_focus.contains_focused(window, cx)
+            && !view.spell_choice_focus.is_focused(window)
+    }));
 }
 
 #[gpui_kit::test]
@@ -258,4 +378,47 @@ fn a_shortcut_is_named_by_the_keys_it_shows(cx: &mut TestAppContext) {
         assert!(drawn.debug_bounds(name.clone().leak()).is_some(), "{name}");
     }
     assert!(bound > 20);
+}
+
+#[gpui_kit::test]
+fn a_page_that_is_chosen_has_the_keyboard_on_its_first_control(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Work");
+    for language in [Language::English, Language::Norwegian] {
+        for developer_tools in [false, true] {
+            let mut settings = Settings {
+                language,
+                ..Default::default()
+            };
+            settings.toolbar_layout.show_developer_tools = developer_tools;
+            start(&settings, cx);
+            let open = Open::new(&root, cx);
+            let shown = open.settings(None, cx);
+            let window = shown.0.window;
+            let on_page = |cx: &mut TestAppContext| {
+                shown.update(cx, |view, window, cx| {
+                    let pane = &view.nav.pane;
+                    pane.contains_focused(window, cx) && !pane.is_focused(window)
+                })
+            };
+            for page in shown.update(cx, |view, _, _| view.categories()) {
+                let name = format!("category:{}", page.label(language)).leak();
+                let mut drawn = VisualTestContext::from_window(window, cx);
+                let at = drawn.debug_bounds(name).unwrap().center();
+                drawn.simulate_click(at, Default::default());
+                frames(window, cx);
+                if page == Category::Shortcuts {
+                    // Its search is the first thing on it.
+                    assert!(shown.searching(cx) && on_page(cx), "{name}");
+                    continue;
+                }
+                assert!(on_page(cx), "{name}, developer tools {developer_tools}");
+                let first = focused(window, cx);
+                cx.simulate_keystrokes(window, "shift-tab");
+                assert!(!on_page(cx), "{name}, developer tools {developer_tools}");
+                cx.simulate_keystrokes(window, "tab");
+                assert_eq!(focused(window, cx), first, "{name}");
+            }
+            close(open.window, cx);
+        }
+    }
 }

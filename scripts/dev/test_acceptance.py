@@ -1,5 +1,5 @@
 """Run with python3 scripts/dev/test_acceptance.py on a Mac. Opens no app and uses no network."""
-from argparse import Namespace
+from argparse import ArgumentTypeError, Namespace
 import copy
 import json
 import os
@@ -9,6 +9,7 @@ import sys
 from tempfile import TemporaryDirectory
 import unicodedata
 import unittest
+from unittest import mock
 
 sys.dont_write_bytecode = True
 import acceptance as kit  # noqa: E402
@@ -59,6 +60,32 @@ class Frames(unittest.TestCase):
         self.assertEqual(kit.judge(kit.summarize(half, 100, 115)), "too little data")
         still = [second(at, 0) for at in range(100, 115)]
         self.assertEqual(kit.judge(kit.summarize(still, 100, 115)), "too little data")
+
+    def test_the_hand_moves_for_three_seconds_before_a_gesture_counts(self):
+        now, said, asked = [100.0], {}, []
+
+        def wait(seconds):
+            now[0] += seconds
+
+        def ask(text):
+            asked.append(text)
+            return "no"
+
+        with mock.patch.multiple(
+                kit, ask=ask, time=Namespace(time=lambda: now[0], sleep=wait),
+                subprocess=Namespace(run=lambda command: said.setdefault(command[-1], now[0]))):
+            one = kit.gesture("Whole board, pan", "Pan in circles.", 15, [])
+        go, start, end = said["Go"], one["start"], one["end"]
+        self.assertEqual((start - go, end - start, said["Stop"]), (3, 15, end))
+        for text in asked:
+            self.assertIn("first 3 seconds", text)
+
+        def rule(*still):
+            return kit.judge(kit.summarize(
+                [second(go + at, 0 if at in still else 60) for at in range(19)], start, end))
+        # A hand that starts a second late, and the 2 seconds the tool misses.
+        self.assertEqual(rule(0, 1, 2, 3), "pass")
+        self.assertEqual(rule(0, 1, 2, 3, 4, 5), "repeated gaps over 50 ms")
 
     def test_a_second_window_does_not_disturb_the_one_that_moves(self):
         other = [second(at, 2, 900, layer=2) for at in range(100, 115)]
@@ -116,6 +143,7 @@ class Board(unittest.TestCase):
             "drags": {name: {"only_one_card_moved": True, "changed": ["n1"]} for name, _ in kit.DRAGS}}
         self.assertEqual(kit.canvas_problems(record), [])
         self.assertIn("**Result:** pass", kit.canvas_markdown(record))
+        self.assertIn("The first 3 seconds of each gesture are not measured", kit.canvas_markdown(record))
         # An empty first run is settled by a full second one. A failed run is not.
         first = {"name": "Readable, pan", "rule": "too little data", "seen": "no"}
         self.assertEqual(kit.canvas_problems({**record, "gestures": [first, *record["gestures"]]}), [])
@@ -208,12 +236,27 @@ class Snapshots(unittest.TestCase):
         drafted = {"EDIT-A": ["local-recovery/00ff/1-0.md"], "EDIT-B": ["Report 2.md"]}
         rows, checks = kit.compare({**a, "marks": drafted}, {**b, "marks": {}}, base)
         self.assertEqual(rows, [])
-        self.assertIn(("EDIT-A is in the folder", False, "restore it from A: local-recovery/00ff/1-0.md"), checks)
+        self.assertIn(("EDIT-A is in the folder", False, "only elsewhere, A: local-recovery/00ff/1-0.md"), checks)
         self.assertEqual(self.failed({**a, "marks": {}}, {**b, "marks": {}}),
                          ["EDIT-A is in the folder", "EDIT-B is in the folder"])
         pending = {**b, "files": {**both, "Report.md": "pending"}}
         self.assertIn("Everything is downloaded", self.failed(a, pending))
         self.assertIn("Same search on both", self.failed(a, {**b, "search": []}))
+
+    def test_a_mark_in_a_hidden_file_is_elsewhere(self):
+        note = "Logbook/Report.md"
+        hidden = ["Logbook/.Report.md.rista-compose-1-2-0.tmp", ".syncthing.Report.md.tmp", ".rista/history/1.md",
+                  ".stversions/Report.md", "local-recovery/00ff/1-0.md_saving"]
+        self.assertEqual(kit.visible([*hidden, note, note, "A. note.md"]), ["A. note.md", note])
+        a = self.snapshot("A", {}, {"EDIT-A": hidden[:1]}, ["EDIT-A"])
+        b = self.snapshot("B", {}, {"EDIT-A": hidden[1:2], "EDIT-B": [note]}, ["EDIT-B"])
+        self.assertEqual(kit.compare(a, b)[1][2:4], [
+            ("EDIT-A is in the folder", False, f"only elsewhere, A: {hidden[0]}, B: {hidden[1]}"),
+            ("EDIT-B is in the folder", True, note)])
+        # Apart, a mark that waits in such a file has not been saved here, and has travelled there.
+        self.assertEqual(kit.compare(a, b, apart=True)[1], [
+            ("A has only its own edits", False, f"EDIT-A only in {hidden[0]}"),
+            ("B has only its own edits", False, f"EDIT-A only in {hidden[1]}, EDIT-B")])
 
     def test_two_equal_failures_are_not_a_result(self):
         base = self.snapshot("A", {"Report.md": "1"})
@@ -234,6 +277,19 @@ class Snapshots(unittest.TestCase):
         seen = {**plain, ".DS_Store": "2", "Logbook/.DS_Store": "3"}
         self.assertEqual(kit.folder_digest(seen), kit.folder_digest(plain))
         self.assertEqual(self.failed(self.snapshot("A", seen), self.snapshot("B", plain)), [])
+
+    def test_what_a_cut_off_save_left_on_one_mac_is_no_difference(self):
+        plain = {"Logbook/Report.md": "1"}
+        left = ["Logbook/.Report.md.rista-compose-36667-1798119098123456789-0.tmp", ".rista-cli-7-1.tmp"]
+        a, b = self.snapshot("A", plain), self.snapshot("B", {**plain, **dict.fromkeys(left, "2")})
+        self.assertEqual(kit.folder_digest(b["files"]), kit.folder_digest(plain))
+        rows, checks = kit.compare(a, b)
+        self.assertEqual((rows, [name for name, ok, _ in checks if not ok]), ([], []))
+        self.assertIn(("Left by a cut-off save, for information", True, f"B: {left[1]}, B: {left[0]}"), checks)
+        # Any other hidden file has to be on both.
+        for name in ("Logbook/.Report.md.tmp", "rista-compose-1.tmp", ".syncthing.Report.md.tmp"):
+            self.assertEqual(self.failed(a, self.snapshot("B", {**plain, name: "2"})),
+                             ["Both Macs hold the same files"], name)
 
     def test_the_report_keeps_paths_out(self):
         text = kit.brief({"ok": False, "file": "/Users/someone/x", "seconds": 2.0, "pending": ["a.md"],
@@ -258,8 +314,10 @@ class Snapshots(unittest.TestCase):
             drafts = Path(folder)
             (drafts / "00ff").mkdir()
             (drafts / "00ff/1-0.md").write_text("an earlier draft")
+            # Versions after 0.8.0 end the name in _saving until the save is done.
             saving = subprocess.Popen([sys.executable, "-c", "import sys, time; sys.stdin.read(1);"
-                                       "open(sys.argv[1], 'w').close(); time.sleep(60)", drafts / "00ff/2-0.md"],
+                                       "open(sys.argv[1], 'w').close(); time.sleep(60)",
+                                       drafts / "00ff/2-0.md_saving"],
                                       stdin=subprocess.PIPE)
 
             def save():
@@ -309,10 +367,6 @@ class Runs(unittest.TestCase):
         self.refused(kit.clean, run, None)
         (run.local / "evidence").mkdir()
         (run.local / "evidence/end-A.json").write_text("{}")
-        (self.vault / kit.MARKER).rename(self.vault / "aside")
-        self.refused(kit.clean, run, None)
-        self.assertTrue(self.vault.is_dir())
-        (self.vault / "aside").rename(self.vault / kit.MARKER)
         run.store(paused=True)
         self.refused(kit.clean, run, None)
         self.assertTrue(self.vault.is_dir())
@@ -321,15 +375,114 @@ class Runs(unittest.TestCase):
         self.assertFalse(self.vault.exists())
         self.assertTrue((run.local / "evidence/end-A.json").exists())
 
+    def test_clean_leaves_a_folder_without_its_marker(self):
+        # What the second Mac has after clean on the first one, when .rista/ was left out of the sync.
+        run = kit.Run("rista-recovery-test")
+        for name in ("evidence", "home", "outside", "tmp"):
+            (run.local / name).mkdir()
+        (run.local / "evidence/end-B.json").write_text("{}")
+        (self.vault / kit.MARKER).unlink()
+        (self.vault / "Logbook").rmdir()
+        (self.vault / ".rista/history").mkdir(parents=True)
+        with mock.patch.object(kit.subprocess, "run") as called:
+            result = kit.clean(run, None)
+        self.assertEqual(called.call_args.args[0], [kit.LSREGISTER, "-u", "/none/Rista.app"])
+        self.assertEqual((result["ok"], result["left"]), (False, [".rista"]))
+        self.assertIn("In it: .rista.", result["message"])
+        self.assertNotIn(str(self.home), kit.brief(result))
+        self.assertTrue((self.vault / ".rista/history").is_dir())
+        self.assertEqual(sorted(path.name for path in run.local.iterdir()), ["evidence", "run.json"])
+        # The step ends with an error until the folder is gone.
+        args = Namespace(step="clean", name=run.name, call=kit.clean)
+        for code in (True, False):
+            with self.assertRaises(SystemExit) as stop, mock.patch("builtins.print"):
+                kit.sync(args)
+            self.assertEqual(stop.exception.code, code)
+            kit.shutil.rmtree(self.vault, ignore_errors=True)
+
+    def test_edit_and_interrupt_open_the_note_first(self):
+        run = kit.Run("rista-recovery-test")
+        note, log = self.vault / "Logbook/Report.md", self.home / "log"
+        note.write_text("old")
+        app = self.home / "rista"
+        app.write_text('#!/bin/sh\n[ "$1" = --json ] && shift\necho "$1 $3 $HOME" >> "$LOG"\n'
+                       '[ "$1" = "$FAIL" ] && { echo "Not here" >&2; exit 1; }\necho \'{"results": []}\'\n')
+        app.chmod(0o755)
+        run.binary = app
+        opened, added = (f"{step} Logbook/Report.md {run.home}" for step in ("open", "append"))
+        edit = Namespace(text="EDIT-A", file="Logbook/Report.md", how="app", timeout=1)
+
+        def killed(pid, folder, start, timeout):
+            self.assertEqual((pid, log.read_text().splitlines()), (7, [opened]))
+            start().wait(10)
+            return False
+
+        self.refused(kit.edit, run, edit)  # Rísta is not running.
+        with mock.patch.dict(os.environ, LOG=str(log), FAIL="open"), \
+                mock.patch.object(kit.Run, "pid", return_value=7), mock.patch.object(kit, "kill_during_save", killed):
+            for step in (kit.edit, kit.interrupt):
+                with self.assertRaisesRegex(SystemExit, "has to be open in Rísta.*Not here"):
+                    step(run, edit)
+            self.assertEqual((log.read_text().splitlines(), run.data["written"]), ([opened] * 2, []))
+            os.environ["FAIL"] = "none"
+            for step in (kit.edit, kit.interrupt):
+                log.unlink()
+                step(run, edit)
+                self.assertEqual(log.read_text().splitlines(), [opened, added])
+            log.unlink()
+            kit.edit(run, Namespace(**{**vars(edit), "how": "append"}))
+            self.assertFalse(log.exists())
+
+    def test_check_says_when_the_account_has_preferences(self):
+        args = Namespace(provider="Syncthing", root=self.home / "Drive")
+        self.assertNotIn("message", kit.sync_check(args))
+        plist = self.home / "Library/Preferences/no.ogard.rista.plist"
+        plist.parent.mkdir(parents=True)
+        plist.write_text("")
+        result = kit.sync_check(args)
+        self.assertEqual((result["provider"], result["rista_preferences"], result["problem"]),
+                         ("Syncthing", True, None))
+        self.assertIn("already has Rísta's preferences", result["message"])
+
+    def test_another_provider_is_recorded_by_its_name(self):
+        for text, name in (("Syncthing", "Syncthing"), ("Google Drive", "Google Drive"), ("iCloud", "icloud"),
+                           ("Dropbox", "dropbox"), ("local", "local")):
+            self.assertEqual(kit.provider_name(text), name)
+        for text in ("", "-x", "a|b", "a\nb"):
+            self.assertRaises(ArgumentTypeError, kit.provider_name, text)
+        (self.home / "Dropbox").mkdir()
+        self.assertEqual(kit.provider_root("dropbox"), self.home / "Dropbox")
+        for name in ("Syncthing", "local"):
+            self.refused(kit.provider_root, name)
+        root, app = self.home / "Sync", self.home / "rista-recovery-local/app-9.9.9/Rista.app"
+        root.mkdir()
+        app.mkdir(parents=True)
+        words = ["acceptance.py", "sync", "prepare", "rista-recovery-named", "--client", "A", "--provider", "Syncthing"]
+        with mock.patch.multiple(kit, published=lambda version: ("9.9.9", None), verify=lambda app: {}), \
+                mock.patch("builtins.print"):
+            for more, code in (([], str), (["--root", str(root)], bool)):
+                with mock.patch.object(sys, "argv", [*words, *more]), self.assertRaises(SystemExit) as stop:
+                    kit.main()
+                self.assertIsInstance(stop.exception.code, code)
+        self.assertFalse(stop.exception.code)
+        run = kit.Run("rista-recovery-named")
+        self.assertEqual((run.data["provider"], run.vault), ("Syncthing", root / "rista-recovery-named"))
+
     def test_waits_for_the_note_and_not_its_history(self):
         run = kit.Run("rista-recovery-test")
         asked = Namespace(mark="EDIT-B", digest=None, file="Logbook/Report.md", gone="Logbook/Route.md", timeout=0)
         (self.vault / ".rista").mkdir()
         (self.vault / ".rista/1.md").write_text("EDIT-B")
+        (self.vault / "Logbook/.syncthing.Report.md.tmp").write_text("EDIT-B")
         (self.vault / "Logbook/Report.md").write_text("")
-        self.assertFalse(kit.wait(run, asked)["ok"])
+        late = kit.wait(run, asked)
+        self.assertEqual((late["ok"], late["elsewhere"]),
+                         (False, [".rista/1.md", "Logbook/.syncthing.Report.md.tmp"]))
+        self.assertIn("elsewhere .rista/1.md", kit.brief(late))
         (self.vault / "Logbook/Report.md").write_text("EDIT-B")
-        self.assertTrue(kit.wait(run, asked)["ok"])
+        here = kit.wait(run, asked)
+        self.assertTrue(here["ok"])
+        self.assertNotIn("elsewhere", here)
         (self.vault / "Logbook/Route.md").write_text("")
         self.assertFalse(kit.wait(run, asked)["ok"])
 

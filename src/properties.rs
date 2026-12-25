@@ -2,7 +2,7 @@
 //! round-trips through the note's `--- YAML ---` block, plus a vault-wide
 //! tag index (`tags:` frontmatter + inline `#tags`).
 
-use crate::accessibility::ActionExt;
+use crate::accessibility::{inner_ring, ActionExt};
 use crate::dialogs::{DialogExt, DialogSize};
 use crate::document::Document;
 use crate::settings::Language;
@@ -1005,12 +1005,19 @@ pub fn schema_from_properties(pairs: impl IntoIterator<Item = (String, Value)>) 
     schema
 }
 
+/// The calendar of a date property. Its week starts on Monday, as in the
+/// sidebar.
+pub(crate) fn date_state(window: &mut Window, cx: &mut App) -> Entity<DatePickerState> {
+    let monday = jiff::civil::Weekday::Monday;
+    cx.new(|cx| DatePickerState::new(window, cx).first_day_of_week(monday))
+}
+
 /// `YYYY-MM-DD` or `YYYY/MM/DD`, the shapes date properties use.
-fn parse_iso_date(text: &str) -> Option<chrono::NaiveDate> {
+fn parse_iso_date(text: &str) -> Option<jiff::civil::Date> {
     let text = text.trim();
     ["%Y-%m-%d", "%Y/%m/%d"]
         .into_iter()
-        .find_map(|format| chrono::NaiveDate::parse_from_str(text, format).ok())
+        .find_map(|format| jiff::civil::Date::strptime(format, text).ok())
 }
 
 #[derive(Default)]
@@ -1121,15 +1128,22 @@ fn row_kind(control: PropertyControl, value: &Value) -> PropKind {
 /// Notes without frontmatter keep this row in the space above the title. It
 /// shows with the pointer or keyboard focus and is always in the
 /// accessibility tree.
-pub(crate) fn add_property_row(id: &'static str, language: Language, cx: &App) -> Stateful<Div> {
+pub(crate) fn add_property_row(
+    id: &'static str,
+    page: crate::typography::Page,
+    language: Language,
+    cx: &App,
+) -> Stateful<Div> {
     let theme = cx.theme().colors;
+    let text = div().debug_selector(|| "add-property-text".into());
     div()
         .id(id)
         .named_action(
             language.text("Add property", "Legg til egenskap"),
             theme.ring,
         )
-        .w_full()
+        .debug_selector(|| "add-property".into())
+        .ring_room(page.ring_room())
         .h(px(24.))
         .flex()
         .items_center()
@@ -1139,8 +1153,8 @@ pub(crate) fn add_property_row(id: &'static str, language: Language, cx: &App) -
         .text_color(theme.muted_foreground)
         .opacity(0.)
         .hover(|row| row.opacity(1.).text_color(theme.foreground))
-        .focus_visible(move |row| row.opacity(1.).border_2().border_color(theme.ring))
-        .child(language.text("+ Add property", "+ Legg til egenskap"))
+        .focus_visible(move |row| inner_ring(row, theme.ring).opacity(1.))
+        .child(text.child(language.text("+ Add property", "+ Legg til egenskap")))
 }
 
 // ------------------------------------------------------------------
@@ -1329,7 +1343,7 @@ impl PropertiesPanel {
             }
         }));
         let date_state = (control == PropertyControl::Date).then(|| {
-            let state = cx.new(|cx| DatePickerState::new(window, cx));
+            let state = date_state(window, cx);
             if let Some(date) = parse_iso_date(value) {
                 state.update(cx, |state, cx| state.set_date(date, window, cx));
             }
@@ -1337,7 +1351,7 @@ impl PropertiesPanel {
                 let value_input = value_input.clone();
                 move |_panel, _state, event: &DatePickerEvent, window, cx| {
                     if let DatePickerEvent::Change(DateTime::Single(Some(when))) = event {
-                        let iso = when.date().format("%Y-%m-%d").to_string();
+                        let iso = when.date().to_string();
                         value_input.update(cx, |input, cx| input.set_value(iso, window, cx));
                     }
                 }
@@ -1392,12 +1406,12 @@ impl PropertiesPanel {
             }
         }
         if control == PropertyControl::Date && self.rows[index].date_state.is_none() {
-            let state = cx.new(|cx| DatePickerState::new(window, cx));
+            let state = date_state(window, cx);
             let value_input = self.rows[index].value.clone();
             self._subscriptions.push(cx.subscribe_in(&state, window, {
                 move |_panel, _state, event: &DatePickerEvent, window, cx| {
                     if let DatePickerEvent::Change(DateTime::Single(Some(when))) = event {
-                        let iso = when.date().format("%Y-%m-%d").to_string();
+                        let iso = when.date().to_string();
                         value_input.update(cx, |input, cx| input.set_value(iso, window, cx));
                     }
                 }
@@ -1463,7 +1477,7 @@ impl PropertiesPanel {
                 "En egenskap du endret her, ble også endret i notatet. Lukk og åpne på nytt.",
             )
         };
-        self.problem = Some(problem);
+        self.problem = crate::dialogs::refused(problem, cx);
         cx.notify();
     }
 }
@@ -1559,15 +1573,11 @@ impl Render for PropertiesPanel {
                 }
                 PropertyControl::Date => {
                     if let Some(state) = &row.date_state {
-                        value_cell = value_cell.child(
-                            div()
-                                .id(("prop-date", ix))
-                                .role(Role::Group)
-                                .aria_label(property.clone())
-                                .aria_value(row.value.read(cx).value())
-                                .w_full()
-                                .child(DatePicker::new(state)),
-                        );
+                        let picker = DatePicker::new(state).accessibility_label(format!(
+                            "{} {property}",
+                            language.text("Value for", "Verdi for")
+                        ));
+                        value_cell = value_cell.child(div().w_full().child(picker));
                     }
                 }
                 PropertyControl::Select | PropertyControl::Plain => {
@@ -1707,7 +1717,7 @@ impl Render for PropertiesPanel {
             )
             .children(
                 self.problem
-                    .map(|problem| crate::dialogs::problem("properties-problem", problem, cx)),
+                    .map(|problem| crate::dialogs::refusal("properties-problem", problem, cx)),
             )
             .child(
                 h_flex()
@@ -1757,7 +1767,7 @@ pub fn open_properties(
     let panel = cx.new(|cx| PropertiesPanel::new(doc, schema, language, window, cx));
     window.open_dialog(cx, move |dialog, _window, cx| {
         dialog
-            .named_dialog(
+            .named_form(
                 language.text("Properties", "Egenskaper"),
                 DialogSize::Medium,
                 language,

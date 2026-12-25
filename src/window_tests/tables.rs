@@ -4,7 +4,7 @@ use super::{close, in_view, message, save_outside, start, vault, Open};
 use crate::settings::{PropertiesVisibility, Settings, ViewMode};
 use gpui_kit::{
     point, px, size, AppContext as _, Bounds, ClipboardItem, Context, MouseButton, Pixels,
-    ScrollDelta, ScrollWheelEvent, TestAppContext, VisualTestContext, Window,
+    ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, Window,
 };
 
 const NOTE: &str = "Above.\n\n| A | B |\n| --- | --- |\n| one | two |\n| three | four |\n\n\
@@ -570,13 +570,14 @@ fn writes_nothing(open: &Open, cx: &mut TestAppContext) -> bool {
     cx.write_to_clipboard(ClipboardItem::new_string("pasted".into()));
     type_in(open, "Q", cx);
     keys(open, "enter Q backspace Q delete Q tab Q secondary-v Q", cx);
-    keys(open, "left Q right Q up Q down Q home Q end Q", cx);
+    keys(open, "left Q right Q home Q end Q", cx);
     open.text(cx) == before && drawn(open, cx)
 }
 
 /// The caret is not moved to what is beside the table, where a letter would
 /// break a fence, a mark or the properties. With none in other text the
-/// letters wait for a click, as in a note just opened.
+/// letters wait for a click or an arrow, also those of who goes on after the
+/// last cell.
 #[gpui_kit::test]
 fn what_is_typed_after_escape_from_a_cell_waits_for_a_click(cx: &mut TestAppContext) {
     const TABLE: &str = "| A | B |\n| --- | --- |\n| one | two |\n";
@@ -639,6 +640,23 @@ fn what_is_typed_after_escape_from_a_cell_waits_for_a_click(cx: &mut TestAppCont
                 close(open.record.window, cx);
             }
         }
+    }
+}
+
+/// The keyboard is not shut out of the note after a cell.
+#[gpui_kit::test]
+fn the_arrows_open_the_text_after_a_cell(cx: &mut TestAppContext) {
+    const NOTE: &str = "Above.\n\n| A | B |\n| --- | --- |\n| one | two |\n\nBelow.\n";
+    for (key, now) in [("down", "QAbove."), ("up", "Below.Q")] {
+        let (_folder, open) = open(NOTE, ViewMode::Live, cx);
+        click_middle(&open, "note-table-cell-1-0", cx);
+        keys(&open, "escape enter", cx);
+        type_in(&open, "Q", cx);
+        assert_eq!(open.text(cx), NOTE);
+        keys(&open, key, cx);
+        type_in(&open, "Q", cx);
+        assert_eq!(open.text(cx), NOTE.replace(&now.replace('Q', ""), now));
+        close(open.record.window, cx);
     }
 }
 
@@ -764,7 +782,7 @@ fn a_changed_cell_leaves_the_text_beside_it_in_place(cx: &mut TestAppContext) {
             .read_with(cx, |doc, cx| doc.editor.read(cx).scroll_offset())
     };
     let mut window = VisualTestContext::from_window(open.record.window, cx);
-    window.simulate_event(ScrollWheelEvent {
+    window.simulate_event(ScrollEvent {
         position: point(px(400.), px(400.)),
         delta: ScrollDelta::Pixels(point(px(0.), px(-300.))),
         ..Default::default()
@@ -826,7 +844,7 @@ fn reach(open: &Open, name: &'static str, cx: &mut TestAppContext) {
             return;
         }
         let mut window = VisualTestContext::from_window(open.record.window, cx);
-        window.simulate_event(ScrollWheelEvent {
+        window.simulate_event(ScrollEvent {
             position: point(px(700.), px(400.)),
             delta: ScrollDelta::Pixels(point(px(0.), px(-120.))),
             ..Default::default()
