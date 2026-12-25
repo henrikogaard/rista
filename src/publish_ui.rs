@@ -62,10 +62,12 @@ impl Workspace {
                 let Ok(true) = workspace.update(cx, |ws, cx| {
                     ws.active_document_path(cx).as_ref() == Some(&source)
                 }) else { return };
+                let first = cx.focus_handle();
                 let review = cx.new(|_| Publication {
                     workspace: workspace.clone(),
                     lang, source, root, snapshot, destination: None, notice: None, busy: false,
                     previewed: false, confirming_removal: false, offset: 0,
+                    first: first.clone(),
                 });
                 window.open_dialog(cx, move |dialog, _, cx| {
                     let review = review.clone();
@@ -81,6 +83,7 @@ impl Workspace {
                             let _ = workspace.update(cx, |ws, cx| ws.refocus(window, cx));
                         })
                 });
+                window.defer(cx, move |window, cx| first.focus(window, cx));
             });
         }).detach();
     }
@@ -125,6 +128,7 @@ struct Publication {
     previewed: bool,
     confirming_removal: bool,
     offset: usize,
+    first: FocusHandle,
 }
 
 impl Publication {
@@ -511,6 +515,7 @@ impl Render for Publication {
             .gap(Metrics::get(cx).inset)
             .child(export_ui::export_kinds(
                 export_ui::ExportKind::Page,
+                (export_ui::ExportKind::Page, &self.first),
                 l,
                 &self.workspace,
                 self.busy,

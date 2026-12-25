@@ -384,6 +384,9 @@ pub struct Workspace {
     /// written when it is up, so that nothing moves under the pointer and the
     /// click lands where it was made.
     pub(crate) pressed: bool,
+    /// That button went down on something in a note that does more than open
+    /// its text. See [`takes_press`].
+    pub(crate) press_taken: bool,
     /// The board card that was dragged last: the pane it is from, and its
     /// label, which lives as long as the drag. The pane opens no card that is
     /// let go beside the columns.
@@ -2203,9 +2206,8 @@ impl Workspace {
             window,
             cx,
             |this, _, event: &input::InputEvent, window, cx| {
-                // A click elsewhere keeps the name, as a file manager does.
                 if matches!(event, input::InputEvent::Blur) {
-                    this.commit_tree_rename(false, window, cx);
+                    this.tree_name_left(window, cx);
                 }
             },
         );
@@ -2262,6 +2264,7 @@ impl Workspace {
             table_input,
             base_cell: None,
             pressed: false,
+            press_taken: false,
             card_drag: None,
             by_hand: 0,
             panes: Default::default(),
@@ -3009,14 +3012,28 @@ impl Workspace {
         self.by_hand = 2;
     }
 
+    /// Settings came in front, and that closes a field as a click does.
+    fn settings_in_front(&self, cx: &App) -> bool {
+        self.settings_window(cx)
+            .is_some_and(|settings| cx.active_window() == Some(settings.window))
+    }
+
+    /// Whether the keyboard has left the field of a name. Behind another window
+    /// the field still has it, and the name waits.
+    pub(crate) fn name_left(
+        &self,
+        field: &Entity<input::InputState>,
+        window: &Window,
+        cx: &App,
+    ) -> bool {
+        !field.read(cx).focus_handle(cx).is_focused(window) || self.settings_in_front(cx)
+    }
+
     /// Whether the keyboard was in a text field that nobody closed, and that
     /// is not on show any more. A note's own text is no such field.
     fn lost_a_field(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         use gpui_kit::component::input::AnyInputState;
-        // Settings came in front, and that closes a field as a click does.
-        let in_settings = (self.settings_window(cx))
-            .is_some_and(|settings| cx.active_window() == Some(settings.window));
-        if self.by_hand > 0 || in_settings {
+        if self.by_hand > 0 || self.settings_in_front(cx) {
             return false;
         }
         match window.focused_input(cx) {
@@ -5545,7 +5562,7 @@ impl Workspace {
                 );
             }
             dialog
-                .named_dialog(
+                .named_form(
                     language.text("Recent vaults", "Nylig brukte hvelv"),
                     DialogSize::Small,
                     language,
@@ -6681,6 +6698,7 @@ impl Workspace {
                     if phase.capture() && event.button == MouseButton::Left {
                         let _ = down.update(cx, |ws, cx| {
                             ws.pressed = true;
+                            ws.press_taken = false;
                             ws.done_by_hand();
                             ws.hold_previews(cx);
                         });
@@ -6716,6 +6734,17 @@ impl Workspace {
         });
         if !pressed.unwrap_or_default() {
             return;
+        }
+        // A field hears nothing of a press that brings the window to the front.
+        // Its name comes before the click, which can write in the note. A note
+        // with changes is not renamed.
+        let notes = this.update(cx, |ws, cx| {
+            ws.tree_name_left(window, cx);
+            let notes = ws.docs.iter().filter_map(|doc| doc.live.clone());
+            notes.collect::<Vec<_>>()
+        });
+        for note in notes.into_iter().flatten() {
+            note.update(cx, |live, cx| live.title_left(window, cx));
         }
         let this = this.clone();
         window.defer(cx, move |window, cx| {
@@ -9253,16 +9282,11 @@ impl Workspace {
                         .items(setting_items.clone()),
                 )
                 .empty(move |_, _, cx| {
-                    div()
-                        .w_full()
-                        .px_3()
-                        .py_4()
-                        .text_label()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(language.text(
-                            "No matches. Try another keyword or search the vault.",
-                            "Ingen treff. Prøv et annet søkeord eller søk i hvelvet.",
-                        ))
+                    let words = language.text(
+                        "No matches. Try another keyword or search the vault.",
+                        "Ingen treff. Prøv et annet søkeord eller søk i hvelvet.",
+                    );
+                    discovery::no_match(words, cx)
                 });
             let palette = discovery::fit(palette, px(460.), window)
                 .on_confirm({
@@ -10647,21 +10671,22 @@ impl Workspace {
         } else {
             path.parent().map(Path::to_path_buf)
         };
-        if let Some(base) = base {
-            self.move_with_links(path, base.join(name), window, cx);
+        match base {
+            Some(base) => self.move_with_links(path, base.join(name), window, cx),
+            None => Ok(()),
         }
-        Ok(())
     }
 
     /// Inline rename from Live Preview's editable title — preserves the file's
     /// directory and `.md` extension while retargeting inbound wikilinks.
+    /// False when the name cannot be used.
     pub(crate) fn rename_note_inline(
         &mut self,
         path: PathBuf,
         new_stem: String,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let trimmed = new_stem.trim();
         let bad_name = trimmed.is_empty()
             || trimmed.contains('/')
@@ -10672,10 +10697,10 @@ impl Workspace {
                 .any(|c| matches!(c, ':' | '<' | '>' | '"' | '|' | '?' | '*'));
         if bad_name {
             self.note_problem(self.tr("Invalid note title", "Ugyldig notattittel"), cx);
-            return;
+            return false;
         }
         let Some(dir) = path.parent().map(|p| p.to_path_buf()) else {
-            return;
+            return true;
         };
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("md");
         let file_name = if trimmed
@@ -10687,9 +10712,13 @@ impl Workspace {
             format!("{trimmed}.{ext}")
         };
         let new_path = dir.join(file_name);
-        if new_path != path {
-            self.move_with_links(path, new_path, window, cx);
+        if new_path == path {
+            return true;
         }
+        let moved = self.move_with_links(path, new_path, window, cx);
+        moved
+            .map_err(|problem| self.note_problem(problem, cx))
+            .is_ok()
     }
 
     /// Open the Agent panel and prefill its composer with the user's selected
@@ -11218,7 +11247,9 @@ impl Workspace {
             );
             return;
         }
-        self.move_with_links(src, dest, window, cx);
+        if let Err(problem) = self.move_with_links(src, dest, window, cx) {
+            self.note_problem(problem, cx);
+        }
         cx.notify();
     }
 
@@ -11271,7 +11302,7 @@ impl Workspace {
         let view = cx.new(|_| history_view::HistoryView::new(doc, root, path, language));
         window.open_dialog(cx, move |dialog, _window, cx| {
             dialog
-                .named_dialog(
+                .named_form(
                     language.text("Page history", "Sidehistorikk"),
                     DialogSize::Large,
                     language,
@@ -11557,7 +11588,7 @@ impl Workspace {
                 );
             }
             dialog
-                .named_dialog(
+                .named_form(
                     language.text("Insert template", "Sett inn mal"),
                     DialogSize::Small,
                     language,
@@ -11840,7 +11871,7 @@ impl Workspace {
                         placeholder.as_str()
                     };
                     dialog
-                        .named_dialog(title.to_string(), DialogSize::Small, language, cx)
+                        .named_form(title.to_string(), DialogSize::Small, language, cx)
                         .child(list.max_h(px(360.)).overflow_y_scrollbar())
                 });
             }
@@ -11853,8 +11884,9 @@ impl Workspace {
         let Some(root) = self.vault.read(cx).root.clone() else {
             return;
         };
-        let Some(unsaved) = self.unsaved_for_move(&root, cx) else {
-            return;
+        let unsaved = match self.unsaved_for_move(&root, cx) {
+            Ok(unsaved) => unsaved,
+            Err(problem) => return self.note_problem(problem, cx),
         };
         if unsaved.iter().any(|doc| doc.path.starts_with(&path))
             || crate::history::move_to_trash(&root, &path).is_err()
@@ -13884,6 +13916,10 @@ impl Workspace {
         let tree_scroll = tree_state.read(cx).scroll_handle().clone();
         let vault_name = self.vault_name(cx);
         let inbox_count = self.inbox_count(cx);
+        let mut inbox = self.tr("Inbox", "Innboks").to_owned();
+        if inbox_count > 0 {
+            inbox = format!("{inbox} · {inbox_count}");
+        }
         // Six fixed actions share the rail, even at the minimum sidebar width.
         // The icons carry no words, so each tooltip names its shortcut too.
         let rail_tool = |id: &'static str, icon, label: String| {
@@ -14010,18 +14046,18 @@ impl Workspace {
                             rail_tool(
                                 "workspace-inbox",
                                 assets::IconName::Inbox,
-                                hotkeys::hint(cx, "open_inbox", self.tr("Inbox", "Innboks")),
+                                hotkeys::hint(cx, "open_inbox", &inbox),
                             ),
                             inbox_active,
                             cx,
                         )
                         // The count needs its own room beside the icon.
                         .when(inbox_count > 0, |button| {
-                            button.flex_none().label(if inbox_count > 99 {
+                            button.flex_none().child(ui.figure(if inbox_count > 99 {
                                 "99+".to_string()
                             } else {
                                 inbox_count.to_string()
-                            })
+                            }))
                         })
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.on_open_inbox(&OpenInbox, window, cx);
@@ -14206,15 +14242,19 @@ impl Workspace {
                                         let row = ListItem::new(ix)
                                             .when(is_file, |row| row.role(Role::Button)
                                                 .accessibility_label(format!("{} {}", this.tr("Open", "Åpne"), display_label)))
+                                            // Nothing in it is listed, so there is nothing to unfold.
+                                            .when(is_folder && !entry.is_folder(), |row| row.role(Role::Button)
+                                                .accessibility_label(format!("{} {}", this.tr("Open folder", "Åpne mappe"), display_label)))
                                             .when(entry.is_folder(), |row| {
                                                 let action = if entry.is_expanded() {
                                                     this.tr("Collapse", "Slå sammen")
                                                 } else {
                                                     this.tr("Expand", "Utvid")
                                                 };
+                                                let name = folder_name(action, &display_label, cfg!(windows));
                                                 let tree = this.vault.read(cx).tree.clone();
                                                 row.role(Role::Button).aria_expanded(entry.is_expanded())
-                                                    .accessibility_label(format!("{action} {display_label}"))
+                                                    .accessibility_label(name)
                                                     // GPUI normally clicks the center of a control,
                                                     // which here would open the folder page instead.
                                                     .on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
@@ -14321,8 +14361,10 @@ impl Workspace {
                                                                 let drag_label =
                                                                     display_label.clone();
                                                                 label
-                                                                    .role(Role::Button)
-                                                                    .aria_label(format!("{} {}", this.tr("Open folder", "Åpne mappe"), display_label))
+                                                                    // Else it is what the row says and does.
+                                                                    .when(entry.is_folder(), |label| label
+                                                                        .role(Role::Button)
+                                                                        .aria_label(format!("{} {}", this.tr("Open folder", "Åpne mappe"), display_label)))
                                                                     .cursor_pointer()
                                                                     .on_drag(
                                                                         path.clone(),
@@ -16506,6 +16548,18 @@ pub(crate) fn in_text_field(window: &Window) -> bool {
     contexts.iter().any(|context| context.contains("Input"))
 }
 
+/// A press on `element` is for what it does. In Live the block it stands in
+/// then stays as it is, wherever the button is let go.
+pub(crate) fn takes_press<E: InteractiveElement>(
+    element: E,
+    workspace: &WeakEntity<Workspace>,
+) -> E {
+    let workspace = workspace.clone();
+    element.on_mouse_down(MouseButton::Left, move |_, _, cx| {
+        let _ = workspace.update(cx, |ws, _| ws.press_taken = true);
+    })
+}
+
 /// Where the keyboard has left the note's own caret: at rest, or in an open
 /// cell. What changes the note at that caret asks for a click instead.
 pub(crate) fn away_from_caret<E: InteractiveElement>(
@@ -17437,6 +17491,15 @@ fn folder_note_count(item: &gpui_kit::component::tree::TreeItem) -> usize {
             }
         })
         .sum()
+}
+
+/// The name of a row that folds. Windows is told whether it is folded, and
+/// Narrator says a row twice when both that and its name change.
+fn folder_name(action: &str, folder: &str, windows: bool) -> String {
+    match windows {
+        true => folder.to_owned(),
+        false => format!("{action} {folder}"),
+    }
 }
 
 fn folder_accent_color(name: &str, theme: &gpui_kit::component::ThemeColor) -> Hsla {
@@ -18431,6 +18494,13 @@ mod import_tests {
         let sub = TreeItem::new("/nonexistent/sub", "sub").children([leaf_a, leaf_b]);
         let root = TreeItem::new("/nonexistent/root", "root").children([sub, leaf_c]);
         assert_eq!(super::folder_note_count(&root), 3);
+    }
+
+    #[test]
+    fn the_name_of_a_folder_does_not_change_on_windows() {
+        let name = |action, windows| super::folder_name(action, "Places", windows);
+        assert_eq!(name("Expand", true), name("Collapse", true));
+        assert_eq!(name("Collapse", false), "Collapse Places");
     }
 
     #[test]

@@ -1118,12 +1118,15 @@ impl LiveView {
             window,
             |this, _input, event: &InputEvent, window, cx| match event {
                 InputEvent::PressEnter { .. } => {
-                    this.commit_inline_title(window, cx);
-                    this.activate_block_index(0, true, window, cx);
+                    if this.commit_inline_title(window, cx) {
+                        this.activate_block_index(0, true, window, cx);
+                    } else {
+                        // The field is still open, with the name to correct.
+                        this.editing_title = true;
+                        this.notify_selection(cx);
+                    }
                 }
-                InputEvent::Blur if this.editing_title => {
-                    this.commit_inline_title(window, cx);
-                }
+                InputEvent::Blur => this.title_left(window, cx),
                 _ => {}
             },
         );
@@ -1561,6 +1564,24 @@ impl LiveView {
         self.active_kind = Some(block.kind.clone());
         self.load_block_editor(body, caret, window, cx);
         cx.notify();
+    }
+
+    /// A block as a screen reader has it: a button that opens its text.
+    pub(crate) fn name_block(
+        row: Stateful<Div>,
+        name: String,
+        block_ix: usize,
+        live: Entity<Self>,
+    ) -> Stateful<Div> {
+        row.role(Role::Button)
+            .aria_label(name)
+            // GPUI normally clicks the center of a control, where a link or a
+            // row of a database can be.
+            .on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
+                live.update(cx, |live, cx| {
+                    live.activate_block_index(block_ix, false, window, cx)
+                });
+            })
     }
 
     fn activate_empty_line(&mut self, offset: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -2207,22 +2228,31 @@ impl LiveView {
         cx.notify();
     }
 
-    fn commit_inline_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Focus that went elsewhere keeps the title.
+    pub(crate) fn title_left(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let left = (self.workspace.upgrade())
+            .is_none_or(|ws| ws.read(cx).name_left(&self.title_input, window, cx));
+        if self.editing_title && left {
+            self.commit_inline_title(window, cx);
+        }
+    }
+
+    /// False when the title is refused. The workspace has said why.
+    fn commit_inline_title(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.editing_title = false;
         self.notify_selection(cx);
         let next_name = self.title_input.read(cx).value().trim().to_string();
         let current_stem = self.doc.read(cx).title();
+        cx.notify();
         if next_name.is_empty() || next_name == current_stem {
-            cx.notify();
-            return;
+            return true;
         }
         let path = self.doc.read(cx).path.clone();
-        if let Some(ws) = self.workspace.upgrade() {
-            ws.update(cx, |ws, cx| {
-                ws.rename_note_inline(path, next_name, window, cx);
-            });
-        }
-        cx.notify();
+        self.workspace
+            .update(cx, |ws, cx| {
+                ws.rename_note_inline(path, next_name, window, cx)
+            })
+            .unwrap_or(true)
     }
 
     /// Where the toolbar sits next to the selected text, from the block's
@@ -3286,11 +3316,9 @@ impl Render for LiveView {
                 .id(("live-block-row", block_ix))
                 .debug_selector(move || format!("live-block-{block_ix}"))
                 .when(window.is_a11y_active(), |row| {
-                    row.role(Role::Button)
-                        .aria_label(format!(
-                            "{} {heading_line}",
-                            settings_language.text("Edit line", "Rediger linje")
-                        ))
+                    let line = settings_language.text("Edit line", "Rediger linje");
+                    let name = format!("{line} {heading_line}");
+                    Self::name_block(row, name, block_ix, cx.entity())
                         // Narrator reads the text in the row as well, and said
                         // it twice. VoiceOver may stop at the row.
                         .when(cfg!(target_os = "macos"), |row| {
@@ -3307,6 +3335,9 @@ impl Render for LiveView {
                 .hover(|s| s.bg(theme.muted.opacity(0.14)))
                 .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                     cx.stop_propagation();
+                    if (this.workspace.upgrade()).is_some_and(|ws| ws.read(cx).press_taken) {
+                        return;
+                    }
                     this.activate_block_index(block_ix, false, window, cx);
                     let at = code.as_ref().and_then(|(font, drawn)| {
                         let body = &this.last_block_text;

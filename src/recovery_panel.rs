@@ -364,7 +364,10 @@ impl Workspace {
                 .label(self.tr("Update links", "Oppdater lenker"))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let Some(root) = this.vault.read(cx).root.clone() else { return };
-                    let Some(unsaved) = this.unsaved_for_move(&root, cx) else { return };
+                    let unsaved = match this.unsaved_for_move(&root, cx) {
+                        Ok(unsaved) => unsaved,
+                        Err(problem) => return this.note_problem(problem, cx),
+                    };
                     let result = crate::vault_move::MovePlan::repair_external(
                         &root, &target, &this.vault.read(cx).ignore_filters, &unsaved);
                     match result {

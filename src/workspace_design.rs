@@ -366,6 +366,15 @@ impl Metrics {
             .min_h(self.target)
     }
 
+    /// Words beside that icon. The button itself has the size of body text.
+    pub fn figure(self, words: impl Into<SharedString>) -> Div {
+        let words = words.into();
+        div()
+            .debug_selector(|| format!("figure-{words}"))
+            .text_size(self.caption)
+            .child(words)
+    }
+
     pub fn choice(self, button: Button, active: bool, cx: &App) -> Button {
         use gpui_kit::base::Selectable;
         button

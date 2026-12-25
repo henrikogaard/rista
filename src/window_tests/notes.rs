@@ -3,10 +3,14 @@ use super::{
     closes, draw, in_view, live, message, start, type_in_a_database, type_in_a_table, vault,
     vault_with_cells, Open, BOAT, TABLE,
 };
+use crate::headless::{close, ScreenReader};
 use crate::settings::{Language, Settings, ViewMode};
 use crate::vault::VaultEvent;
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::{point, px, size, Bounds, Pixels, TestAppContext};
+use gpui_kit::{
+    point, px, size, AppContext as _, Bounds, MouseButton, MouseDownEvent, Pixels, PlatformInput,
+    Role, TestAppContext,
+};
 use std::path::{Path, PathBuf};
 
 /// Where the title above a note is, while it is not a field.
@@ -53,6 +57,153 @@ fn escape_in_the_title_of_a_note_renames_nothing(cx: &mut TestAppContext) {
     assert_eq!(open.text(cx), "First.\n\nLast.x\n");
     assert!(root.join("Note two.md").exists());
     assert!(!root.join("Note.md").exists());
+}
+
+#[gpui_kit::test]
+fn a_title_that_is_refused_can_be_corrected(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("First.\n");
+    std::fs::write(root.join("Boat.md"), "Boat.\n").unwrap();
+    start(&in_view(ViewMode::Live), cx);
+    let open = Open::new(&root, cx);
+    let window = open.record.window;
+    open.update(cx, |_, window, _| window.activate_window());
+    let mut reader = ScreenReader::start(window, cx);
+    let place = title(&open, cx).unwrap().center();
+    draw(&open, cx).simulate_click(place, Default::default());
+    // Typed first is a name that another note has.
+    cx.simulate_keystrokes(window, "secondary-a");
+    cx.simulate_input(window, "Boat");
+    reader.said(cx);
+    for refusal in ["That destination already exists.", "Invalid note title"] {
+        cx.simulate_keystrokes(window, "enter");
+        assert_eq!(reader.said(cx), [refusal]);
+        assert_eq!(reader.focus(cx).name, "Note title");
+        assert_eq!(title(&open, cx), None);
+        cx.simulate_input(window, ":");
+    }
+    // Nor does the name go away while the one that has it is looked at.
+    go_and_come_back(&open, cx);
+    assert_eq!(reader.said(cx), Vec::<String>::new());
+    assert_eq!(reader.focus(cx).name, "Note title");
+    cx.simulate_keystrokes(window, "backspace backspace s enter");
+    assert!(root.join("Boats.md").exists());
+    assert!(title(&open, cx).is_some());
+    cx.simulate_input(window, "x");
+    assert_eq!(open.text(cx), "xFirst.\n");
+    // Escape gives up a name that was refused.
+    cx.simulate_keystrokes(window, "secondary-s");
+    let place = title(&open, cx).unwrap().center();
+    draw(&open, cx).simulate_click(place, Default::default());
+    cx.simulate_input(window, ":");
+    cx.simulate_keystrokes(window, "enter escape");
+    assert!(title(&open, cx).is_some());
+    assert!(root.join("Boats.md").exists());
+}
+
+/// To another window, and back with the keyboard.
+fn go_and_come_back(open: &Open, cx: &mut TestAppContext) {
+    draw(open, cx).deactivate_window();
+    open.update(cx, |_, window, _| window.activate_window());
+    draw(open, cx);
+}
+
+#[gpui_kit::test]
+fn a_name_that_is_refused_can_be_corrected(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("First.\n");
+    std::fs::write(root.join("Boat.md"), "Boat.\n").unwrap();
+    start(&in_view(ViewMode::Source), cx);
+    let open = Open::new(&root, cx);
+    let window = open.record.window;
+    open.update(cx, |_, window, _| window.activate_window());
+    let mut reader = ScreenReader::start(window, cx);
+    let (refusal, no_name) = (
+        "That destination already exists.",
+        "Use a name without .. or any of : < > \" | ? *",
+    );
+
+    // In its dialog, which says why itself.
+    let note = root.join("Note.md");
+    open.update(cx, |ws, window, cx| {
+        ws.show_rename_dialog(note.clone(), window, cx)
+    });
+    draw(&open, cx);
+    reader.said(cx);
+    cx.simulate_input(window, "Boat");
+    for refusal in [refusal, no_name] {
+        cx.simulate_keystrokes(window, "enter");
+        assert_eq!(reader.said(cx), [refusal]);
+        assert_eq!(message(&open, cx), None);
+        assert_eq!(reader.focus(cx).name, "Name or path");
+        cx.simulate_input(window, ":");
+    }
+    cx.simulate_keystrokes(window, "backspace backspace s enter");
+    let note = root.join("Boats.md");
+    assert!(note.exists());
+    assert!(!open.update(cx, |_, window, cx| window.has_active_dialog(cx)));
+
+    // In its row in the file list.
+    open.update(cx, |ws, window, cx| {
+        ws.begin_tree_rename(note.clone(), window, cx)
+    });
+    draw(&open, cx);
+    reader.said(cx);
+    cx.simulate_input(window, "Boat");
+    for refusal in [refusal, no_name] {
+        cx.simulate_keystrokes(window, "enter");
+        assert_eq!(reader.said(cx), [refusal]);
+        assert_eq!(reader.focus(cx).name, "Name");
+        cx.simulate_input(window, ":");
+    }
+    go_and_come_back(&open, cx);
+    assert_eq!(reader.focus(cx).name, "Name");
+    cx.simulate_keystrokes(window, "backspace backspace");
+    cx.simulate_input(window, " two");
+    cx.simulate_keystrokes(window, "enter");
+    assert!(root.join("Boat two.md").exists());
+}
+
+/// Nothing is renamed by going to another window. A click that brings this one
+/// back to the front keeps the name, like any other click beside the field.
+#[gpui_kit::test]
+fn a_name_waits_while_another_window_is_in_front(cx: &mut TestAppContext) {
+    for in_tree in [false, true] {
+        let (_folder, root) = vault("First.\n");
+        start(&in_view(ViewMode::Live), cx);
+        let open = Open::new(&root, cx);
+        let window = open.record.window;
+        open.update(cx, |_, window, _| window.activate_window());
+        let place = title(&open, cx).unwrap().center();
+        if in_tree {
+            open.update(cx, |ws, window, cx| {
+                ws.begin_tree_rename(root.join("Note.md"), window, cx)
+            });
+        } else {
+            draw(&open, cx).simulate_click(place, Default::default());
+        }
+        draw(&open, cx);
+        cx.simulate_keystrokes(window, "end");
+        cx.simulate_input(window, " two");
+        draw(&open, cx).deactivate_window();
+        let mut drawn = draw(&open, cx);
+        assert!(root.join("Note.md").exists(), "in the tree: {in_tree}");
+        // Under the text, where a click writes a new line. The press comes
+        // before the window is drawn as the one in front.
+        let below = drawn.debug_bounds("live-column").unwrap().center();
+        let press = PlatformInput::MouseDown(MouseDownEvent {
+            position: below,
+            click_count: 1,
+            ..Default::default()
+        });
+        cx.update_window(window, |_, window, cx| {
+            window.activate_window();
+            window.dispatch_event(press, cx);
+        })
+        .unwrap();
+        draw(&open, cx).simulate_mouse_up(below, MouseButton::Left, Default::default());
+        draw(&open, cx);
+        assert!(root.join("Note two.md").exists(), "in the tree: {in_tree}");
+        close(window, cx);
+    }
 }
 
 #[gpui_kit::test]
@@ -533,5 +684,44 @@ fn a_block_after_code_keeps_its_id_in_every_link(cx: &mut TestAppContext) {
         let made = std::fs::read_to_string(root.join("New.md")).unwrap();
         assert!(made.contains("Middle ^mid"), "{code} {made}");
         super::close(window, cx);
+    }
+}
+
+#[gpui_kit::test]
+fn words_beside_an_icon_have_the_size_of_their_row(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("[[Gone]]\n");
+    std::fs::create_dir(root.join("Inbox")).unwrap();
+    for name in ["A", "B", "Inbox/C", "Inbox/D", "Inbox/E"] {
+        let text = if name.len() == 1 { "[[Note]]\n" } else { "" };
+        std::fs::write(root.join(format!("{name}.md")), text).unwrap();
+    }
+    for ui_font_size in [13., 16., 20.] {
+        let settings = Settings {
+            ui_font_size,
+            ..in_view(ViewMode::Live)
+        };
+        start(&settings, cx);
+        let open = Open::new(&root, cx);
+        open.update(cx, |ws, _, cx| {
+            ws.reminders_due = 4;
+            cx.notify();
+        });
+        draw(&open, cx).simulate_resize(size(px(1600.), px(800.)));
+        let mut drawn = draw(&open, cx);
+        for words in ["1 missing link", "2", "3", "Reminders · 4"] {
+            let selector = Box::leak(format!("figure-{words}").into_boxed_str());
+            let drawn = drawn.debug_bounds(selector).expect(words).size.height;
+            // A line in a button is a quarter higher than its text.
+            let caption = px((ui_font_size - 2.) * 1.25);
+            assert!((drawn - caption).abs() < px(1.), "{words}: {drawn:?}");
+        }
+        let reader = ScreenReader::start(open.record.window, cx);
+        let named = |name: &str, cx: &mut TestAppContext| {
+            let mut names = reader.names(Role::Button, cx).into_iter();
+            assert!(names.any(|button| button.starts_with(name)), "{name}");
+        };
+        named("Inbox · 3", cx);
+        named("Reminders · 4", cx);
+        close(open.record.window, cx);
     }
 }

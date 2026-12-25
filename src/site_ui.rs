@@ -25,6 +25,7 @@ struct SiteDialog {
     writing: bool,
     exported: bool,
     error: Option<String>,
+    first: FocusHandle,
 }
 
 impl Workspace {
@@ -40,6 +41,7 @@ impl Workspace {
         };
         let filters = vault.ignore_filters.clone();
         let workspace = cx.weak_entity();
+        let first = cx.focus_handle();
         let view = cx.new(|cx| {
             let mut dialog = SiteDialog {
                 workspace: workspace.clone(),
@@ -56,6 +58,7 @@ impl Workspace {
                 writing: false,
                 exported: false,
                 error: None,
+                first: first.clone(),
             };
             if let Some(note) = note {
                 dialog.start_with(note, cx);
@@ -83,6 +86,7 @@ impl Workspace {
                 })
                 .child(view.clone())
         });
+        window.defer(cx, move |window, cx| first.focus(window, cx));
     }
 }
 
@@ -608,6 +612,7 @@ impl Render for SiteDialog {
             .gap(Metrics::get(cx).inset)
             .child(export_ui::export_kinds(
                 export_ui::ExportKind::Site,
+                (export_ui::ExportKind::Site, &self.first),
                 self.language,
                 &self.workspace,
                 self.busy,

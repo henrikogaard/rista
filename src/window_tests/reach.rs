@@ -1049,3 +1049,112 @@ fn a_new_name_from_the_title_leaves_the_keyboard_there(cx: &mut TestAppContext) 
         close(window, cx);
     }
 }
+
+#[gpui_kit::test]
+fn a_form_begins_with_its_first_field_or_choice(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("---\nstatus: open\n---\nText.\n");
+    std::fs::write(root.join("Plain.md"), "Text.\n").unwrap();
+    std::fs::create_dir(root.join("Templates")).unwrap();
+    std::fs::write(root.join("Templates/Boat.md"), "# Hull\n").unwrap();
+    start(&in_view(ViewMode::Source), cx);
+    for (note, id, title, name) in [
+        (
+            "Note.md",
+            "edit_properties",
+            "Properties",
+            "Property name 1",
+        ),
+        ("Plain.md", "edit_properties", "Properties", "Add property"),
+        (
+            "Note.md",
+            "insert_template",
+            "Insert template",
+            "Boat · Hull",
+        ),
+        ("Note.md", "export_html", "Export", "HTML"),
+        ("Note.md", "export_docx", "Export", "Word"),
+        ("Note.md", "export_site", "Export", "Website"),
+        ("Plain.md", "open_page_history", "Page history", "Today "),
+        // Nothing to choose from yet.
+        (
+            "Note.md",
+            "open_page_history",
+            "Page history",
+            "Page history",
+        ),
+    ] {
+        let open = Open::with(&root, note, cx);
+        let window = open.record.window;
+        open.update(cx, |ws, window, cx| {
+            window.activate_window();
+            ws.refocus(window, cx);
+        });
+        if name == "Today " {
+            cx.simulate_input(window, "New. ");
+            cx.simulate_keystrokes(window, "secondary-s");
+        }
+        let mut reader = ScreenReader::start(window, cx);
+        let id = id.into();
+        cx.dispatch_action(window, crate::actions::RunPaletteCommand { id });
+        frames(&open, cx);
+        let focus = reader.focus(cx);
+        assert!(focus.name.starts_with(name), "{name}: {focus:?}");
+        // The title is said, unless it has the keyboard and is read for that.
+        let said = reader.said(cx).iter().any(|said| said == title);
+        assert_eq!(said, name != title, "{name}");
+        close(window, cx);
+    }
+    let card = serde_json::json!({
+        "id": "0", "type": "link", "url": "https://example.com",
+        "x": 0, "y": 0, "width": 300, "height": 120,
+    });
+    let board = serde_json::json!({ "nodes": [card], "edges": [] });
+    let board = Board::open(&root, "Board.canvas", &board, cx);
+    let window = board.record.window;
+    let card = board.card(0, cx).center();
+    let mut drawn = VisualTestContext::from_window(window, cx);
+    drawn.simulate_mouse_down(card, MouseButton::Right, Default::default());
+    drawn.simulate_mouse_up(card, MouseButton::Right, Default::default());
+    drawn.simulate_keystrokes("down enter");
+    // The menu has to go first.
+    drawn.update(|window, cx| window.simulate_next_frame(cx));
+    drawn.run_until_parked();
+    assert_eq!(ScreenReader::start(window, cx).focus(cx).name, "URL");
+}
+
+#[gpui_kit::test]
+fn return_takes_the_row_or_the_format_that_has_the_keyboard(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Text.\n");
+    let (_other_folder, other) = vault("Other.\n");
+    let settings = Settings {
+        recent_vaults: vec![other.clone()],
+        ..in_view(ViewMode::Source)
+    };
+    start(&settings, cx);
+    let open = Open::new(&root, cx);
+    let window = open.record.window;
+    let reader = ScreenReader::start(window, cx);
+    let dialog =
+        |cx: &mut TestAppContext| open.update(cx, |_, window, cx| window.has_active_dialog(cx));
+    open.update(cx, |ws, window, cx| {
+        window.activate_window();
+        ws.export_note(crate::export::Format::Html, window, cx);
+    });
+    frames(&open, cx);
+    // Space on what is chosen chooses it again.
+    press(window, "space tab space", cx);
+    assert_eq!(reader.focus(cx).name, "Word");
+    assert!(dialog(cx) && !cx.did_prompt_for_new_path());
+    press(window, "enter", cx);
+    assert!(!dialog(cx) && cx.did_prompt_for_new_path());
+
+    open.update(cx, |ws, window, cx| ws.show_recent_vaults(window, cx));
+    frames(&open, cx);
+    // This one comes first.
+    press(window, "tab enter", cx);
+    assert!(!dialog(cx));
+    let vault = open
+        .workspace
+        .read_with(cx, |ws, cx| ws.vault.read(cx).root.clone());
+    assert_eq!(vault, Some(other));
+}

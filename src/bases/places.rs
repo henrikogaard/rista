@@ -167,14 +167,18 @@ impl Places {
             .aria_label(name)
             .ring_inside(cx.theme().ring);
         let at = self.is_at(&place);
-        if self.note.is_none() {
+        if let Some((workspace, _)) = &self.note {
+            thing = takes_press(thing, workspace);
+            if at {
+                // In a note a click leaves the keyboard to the text.
+                thing =
+                    thing.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default());
+            }
+        } else {
             let pressed = self.pressed.clone();
             thing = thing.on_mouse_down(MouseButton::Left, move |_, _, _| {
                 pressed.replace(Some(place.clone()));
             });
-        } else if at {
-            // In a note a click leaves the keyboard to the text.
-            thing = thing.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default());
         }
         if !at {
             return thing;

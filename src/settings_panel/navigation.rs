@@ -413,6 +413,15 @@ impl SettingsView {
         let root = self.shortcut_root();
         let colors = cx.theme().colors;
         let metrics = crate::workspace_design::Metrics::get(cx);
+        let none = language.text(
+            "No matching settings or shortcuts. Try a different search.",
+            "Ingen treff i innstillinger eller snarveier. Prøv et annet søk.",
+        );
+        let found = match self.nav.results.len() {
+            0 => none.to_owned(),
+            1 => language.text("1 result", "1 treff").to_owned(),
+            many => language.pick(format!("{many} results"), format!("{many} treff")),
+        };
         v_flex()
             .id("settings-results")
             .flex_1()
@@ -423,17 +432,7 @@ impl SettingsView {
             .px_3()
             .py_3()
             .when(self.nav.results.is_empty(), |view| {
-                let none = language.text(
-                    "No matching settings or shortcuts. Try a different search.",
-                    "Ingen treff i innstillinger eller snarveier. Prøv et annet søk.",
-                );
-                view.child(
-                    div()
-                        .text_label()
-                        .p_2()
-                        .child(none)
-                        .child(Settled::new("settings-empty", none)),
-                )
+                view.child(div().text_label().p_2().child(none))
             })
             .children(
                 self.nav
@@ -536,6 +535,8 @@ impl SettingsView {
                             .keyboard_stop()
                     }),
             )
+            // After the rows, which are scrolled to by their number.
+            .child(Settled::new("settings-found", found))
             .follows_keyboard(&self.nav.results_scroll)
     }
 

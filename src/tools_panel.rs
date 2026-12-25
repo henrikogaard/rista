@@ -176,15 +176,9 @@ impl Workspace {
                         .items(manage_items.clone()),
                 )
                 .empty(move |_, _, cx| {
-                    div()
-                        .w_full()
-                        .px_3()
-                        .py_4()
-                        .text_label()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(
-                            language.text("No tool by that name.", "Ingen verktøy med det navnet."),
-                        )
+                    let words =
+                        language.text("No tool by that name.", "Ingen verktøy med det navnet.");
+                    discovery::no_match(words, cx)
                 })
                 .footer({
                     let errors = errors.clone();

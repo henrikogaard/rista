@@ -90,6 +90,8 @@ impl CellAt {
 
 pub(super) struct CellEdit {
     at: CellAt,
+    /// What a screen reader calls the field: the property, and whose it is.
+    name: SharedString,
     kind: CellKind,
     /// The value the note had when the field opened, and as text.
     was: Written,
@@ -671,11 +673,13 @@ impl BaseView {
             }
             _ => Vec::new(),
         };
+        let language = workspace.read(cx).language();
+        let name = self.field_name(&at, language, cx);
         let (mut day, mut day_subs) = (None, Vec::new());
         if kind == CellKind::Date {
-            let language = workspace.read(cx).language();
             let today = chrono::Local::now().date_naive();
-            let field = cx.new(|cx| DateField::new(today, language, window, cx));
+            let field =
+                cx.new(|cx| DateField::new(today, language, window, cx).named(name.clone()));
             if let Some(was) = day_of(&raw) {
                 field.update(cx, |field, cx| field.set_date(was, window, cx));
             }
@@ -700,6 +704,7 @@ impl BaseView {
         self.places.go_to(Place::Cell(at.path.clone(), at.col));
         self.cell_edit = Some(CellEdit {
             at,
+            name,
             kind,
             was: value,
             raw,
@@ -712,6 +717,18 @@ impl BaseView {
         workspace.update(cx, |ws, _| ws.base_cell = Some(cell));
         cx.notify();
         true
+    }
+
+    /// Return goes on to the field of the next row, so the name says whose
+    /// value it is, as that of the closed cell does.
+    fn field_name(&mut self, at: &CellAt, lang: Language, cx: &mut Context<Self>) -> SharedString {
+        let computed = self.computed(cx);
+        let row = computed.rows.iter().find(|row| row.path == at.path);
+        let title = row.map_or_else(
+            || stem_of(&at.path.to_string_lossy()),
+            |row| row_title(&computed, row),
+        );
+        format!("{} {} · {title}", lang.text("Edit", "Rediger"), at.prop).into()
     }
 
     /// A click on a value that is changed in the note says why, and opens it.
@@ -971,7 +988,6 @@ impl BaseView {
         &self,
         sizes: &[Option<f32>],
         col: usize,
-        lang: Language,
         cx: &Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
@@ -981,10 +997,6 @@ impl BaseView {
         };
         let offered = self.offered(cx);
         let chosen = edit.chosen;
-        let label = lang.pick(
-            format!("Edit {}", edit.at.prop),
-            format!("Rediger {}", edit.at.prop),
-        );
         let popup = if let Some(day) = &edit.day {
             Some(
                 div()
@@ -1095,7 +1107,7 @@ impl BaseView {
                         ),
                         None => field.child(
                             Input::new(&self.cell_input)
-                                .aria_label(label)
+                                .aria_label(edit.name.clone())
                                 .xsmall()
                                 .text_size(ui.label)
                                 .appearance(false)

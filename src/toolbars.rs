@@ -495,7 +495,7 @@ impl Workspace {
                     })
                     .when(new_group, |button| button.ml(ui.gap - px(2.)))
                     .when(tool == Tool::Backlinks && mentions > 0, |button| {
-                        button.child(mentions.to_string())
+                        button.child(ui.figure(mentions.to_string()))
                     })
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.activate_document_tool(group, tool, window, cx);
@@ -628,7 +628,7 @@ impl Workspace {
                         assets::IconName::TriangleAlert,
                         warning.clone(),
                     )
-                    .child(if compact { count.to_string() } else { warning })
+                    .child(ui.figure(if compact { count.to_string() } else { warning }))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.outgoing_open = true;
                         this.settings.panes.outgoing = true;
@@ -638,15 +638,17 @@ impl Workspace {
             }
         }
         if self.reminders_due > 0 {
+            let due = format!(
+                "{} · {}",
+                self.tr("Reminders", "Påminnelser"),
+                self.reminders_due
+            );
             row = row.child(
                 Button::new("due-reminders")
                     .ghost()
                     .small()
-                    .label(format!(
-                        "{} · {}",
-                        self.tr("Reminders", "Påminnelser"),
-                        self.reminders_due
-                    ))
+                    .accessibility_label(due.clone())
+                    .child(ui.figure(due))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.open_agenda(Some(crate::task_plan::Filter::Reminders), window, cx)
                     })),

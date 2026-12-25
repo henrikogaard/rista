@@ -1767,7 +1767,7 @@ pub fn open_properties(
     let panel = cx.new(|cx| PropertiesPanel::new(doc, schema, language, window, cx));
     window.open_dialog(cx, move |dialog, _window, cx| {
         dialog
-            .named_dialog(
+            .named_form(
                 language.text("Properties", "Egenskaper"),
                 DialogSize::Medium,
                 language,

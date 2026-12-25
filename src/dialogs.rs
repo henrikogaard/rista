@@ -39,6 +39,13 @@ impl DialogSize {
     }
 }
 
+fn headed(dialog: Dialog, heading: DialogHeading, size: DialogSize, cx: &App) -> Dialog {
+    frame(dialog, cx)
+        .width(size.width())
+        .close_button(false)
+        .title(heading)
+}
+
 fn frame<T: Styled>(dialog: T, cx: &App) -> T {
     dialog
         .bg(cx.theme().popover)
@@ -50,6 +57,17 @@ fn frame<T: Styled>(dialog: T, cx: &App) -> T {
 pub(crate) trait DialogExt {
     /// The shared frame with a heading and a named close button.
     fn named_dialog(
+        self,
+        title: impl Into<SharedString>,
+        size: DialogSize,
+        language: Language,
+        cx: &App,
+    ) -> Self;
+
+    /// The same, with the keyboard on the first control under the heading, for
+    /// a dialog that is filled in or picked from. Without one it stays on the
+    /// heading. A dialog can also place the keyboard itself.
+    fn named_form(
         self,
         title: impl Into<SharedString>,
         size: DialogSize,
@@ -69,25 +87,39 @@ impl DialogExt for Dialog {
         language: Language,
         cx: &App,
     ) -> Self {
-        frame(self, cx)
-            .width(size.width())
-            .close_button(false)
-            .title(DialogHeading {
-                title: title.into(),
-                text: None,
-                language: Some(language),
-            })
+        let heading = DialogHeading {
+            title: title.into(),
+            text: None,
+            language: Some(language),
+            form: false,
+        };
+        headed(self, heading, size, cx)
+    }
+
+    fn named_form(
+        self,
+        title: impl Into<SharedString>,
+        size: DialogSize,
+        language: Language,
+        cx: &App,
+    ) -> Self {
+        let heading = DialogHeading {
+            title: title.into(),
+            text: None,
+            language: Some(language),
+            form: true,
+        };
+        headed(self, heading, size, cx)
     }
 
     fn locked_dialog(self, title: impl Into<SharedString>, size: DialogSize, cx: &App) -> Self {
-        frame(self, cx)
-            .width(size.width())
-            .close_button(false)
-            .title(DialogHeading {
-                title: title.into(),
-                text: None,
-                language: None,
-            })
+        let heading = DialogHeading {
+            title: title.into(),
+            text: None,
+            language: None,
+            form: false,
+        };
+        headed(self, heading, size, cx)
     }
 }
 
@@ -123,6 +155,7 @@ impl AlertExt for AlertDialog {
                 title: title.into(),
                 text: Some(text.clone()),
                 language: None,
+                form: false,
             })
             // The heading says the text with the title. This is the same
             // text for someone who looks around in the dialog. Orca reads out
@@ -153,6 +186,8 @@ struct DialogHeading {
     /// What a question asks about. A form has none.
     text: Option<SharedString>,
     language: Option<Language>,
+    /// Whether the keyboard goes on to what is under the heading.
+    form: bool,
 }
 
 struct HeadingFocus {
@@ -168,10 +203,12 @@ impl RenderOnce for DialogHeading {
         // cancel a question and close a form. From the heading it answers the
         // dialog, and Tab goes on to that control. A dialog without a control
         // would keep it on the frame, which has no name.
+        let form = self.form;
         let state = window.use_keyed_state("dialog-heading-focus", cx, |window, cx| {
             let opened = window.focused(cx);
             cx.defer_in(window, move |this: &mut HeadingFocus, window, cx| {
-                let first = window.focused(cx) != opened || this.handle.within_focused(window, cx);
+                let moved = window.focused(cx) != opened || this.handle.within_focused(window, cx);
+                let first = moved && !(form && goes_on(opened.as_ref(), window, cx));
                 if first {
                     this.handle.focus(window, cx);
                 }
@@ -187,10 +224,7 @@ impl RenderOnce for DialogHeading {
             let state = state.read(cx);
             (state.handle.clone(), state.first)
         };
-        let role = match self.text {
-            Some(_) => Role::AlertDialog,
-            None => Role::Dialog,
-        };
+        let question = self.text.is_some();
         // Narrator does not say the description of a dialog, only its name.
         let name = match self.text {
             Some(text) => format!("{} {text}", self.title).into(),
@@ -210,7 +244,9 @@ impl RenderOnce for DialogHeading {
                     // A screen reader names what gets the keyboard. Where that
                     // is a field, the title is said when it turns up instead,
                     // so it is not in the tree before that is known.
-                    .when(first.is_some(), |heading| heading.role(role))
+                    .when_some(first, |heading, first| {
+                        heading.role(heading_role(question, first, cfg!(windows)))
+                    })
                     .aria_label(name.clone())
                     .when(first == Some(false), |heading| {
                         heading
@@ -240,6 +276,24 @@ impl RenderOnce for DialogHeading {
                         })),
                 )
             })
+    }
+}
+
+/// From the close button to the next control in the `dialog`, if it has one.
+fn goes_on(dialog: Option<&FocusHandle>, window: &mut Window, cx: &mut App) -> bool {
+    let close = window.focused(cx);
+    window.focus_next(cx);
+    window.focused(cx) != close && dialog.is_some_and(|dialog| dialog.contains_focused(window, cx))
+}
+
+/// What the heading is to a screen reader, and whether it has the `keyboard`.
+/// Narrator says a title that turns up twice when it is that of a dialog, and
+/// any other live text once.
+fn heading_role(question: bool, keyboard: bool, windows: bool) -> Role {
+    match question {
+        _ if windows && !keyboard => Role::Status,
+        true => Role::AlertDialog,
+        false => Role::Dialog,
     }
 }
 
@@ -923,8 +977,8 @@ fn tilde(path: &std::path::Path, home: Option<&std::path::Path>) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        alarm, command_line, say, shortened, shown_path, tilde, whole_path, with_hidden_named,
-        DialogSize,
+        alarm, command_line, heading_role, say, shortened, shown_path, tilde, whole_path,
+        with_hidden_named, DialogSize,
     };
     #[cfg(windows)]
     use super::{from_home_path, home_path};
@@ -941,6 +995,16 @@ mod tests {
         let mut problem = Node::new(Role::Status);
         alarm("problem", "Text").write_a11y_info(&mut problem);
         assert_eq!(problem.live(), Some(Live::Assertive));
+    }
+
+    /// A live text has to stay one, or Narrator says nothing of the dialog.
+    #[test]
+    fn a_title_that_is_said_is_no_dialog_on_windows() {
+        for (question, role) in [(true, Role::AlertDialog), (false, Role::Dialog)] {
+            assert_eq!(heading_role(question, false, true), Role::Status);
+            assert_eq!(heading_role(question, true, true), role);
+            assert_eq!(heading_role(question, false, false), role);
+        }
     }
 
     #[test]

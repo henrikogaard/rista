@@ -81,7 +81,7 @@ fn a_message_is_said_in_one_window(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_search_without_an_answer_is_said_once(cx: &mut TestAppContext) {
+fn what_a_search_finds_is_said_once(cx: &mut TestAppContext) {
     let (_folder, root) = vault("Work");
     start(&Settings::default(), cx);
     let shown = Open::new(&root, cx).settings(None, cx);
@@ -101,6 +101,30 @@ fn a_search_without_an_answer_is_said_once(cx: &mut TestAppContext) {
     reader.redraw(cx);
     cx.executor().advance_clock(pause);
     assert_eq!(reader.said(cx), Vec::<String>::new());
+
+    cx.simulate_keystrokes(window, "secondary-a");
+    for letter in ["p", "a", "l", "e", "t", "t", "e"] {
+        cx.simulate_input(window, letter);
+        assert_eq!(reader.said(cx), Vec::<String>::new());
+    }
+    cx.executor().advance_clock(pause);
+    let found = shown.update(cx, |view, _, _| view.nav.results.len());
+    assert!(found > 1);
+    assert_eq!(reader.said(cx), [format!("{found} results")]);
+
+    // The field over the shortcuts looks for shortcuts alone.
+    shown.update(cx, |view, window, cx| {
+        view.navigate(Some(Target::Category(Category::Shortcuts)), window, cx);
+        view.focus_search(window, cx);
+    });
+    cx.executor().advance_clock(pause);
+    reader.said(cx);
+    for letter in ["q", "x", "z"] {
+        cx.simulate_input(window, letter);
+        assert_eq!(reader.said(cx), Vec::<String>::new());
+    }
+    cx.executor().advance_clock(pause);
+    assert_eq!(reader.said(cx), ["No matching shortcuts"]);
 }
 
 #[gpui_kit::test]
@@ -117,7 +141,6 @@ fn a_shortcut_that_is_taken_is_said_each_time(cx: &mut TestAppContext) {
         });
         assert_eq!(reader.focus(cx).name, "Press a shortcut…");
         cx.simulate_keystrokes(window, "secondary-k");
-        assert!(shown.searching(cx));
         let said = reader.said(cx);
         assert!(
             matches!(&said[..], [why] if why.starts_with("Shortcut conflict between ")),
@@ -126,6 +149,57 @@ fn a_shortcut_that_is_taken_is_said_each_time(cx: &mut TestAppContext) {
         reader.redraw(cx);
         assert_eq!(reader.said(cx), Vec::<String>::new());
     }
+}
+
+/// Whatever comes of it, the next try is at hand.
+#[gpui_kit::test]
+fn the_keyboard_is_at_the_shortcut_that_was_changed(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Work");
+    start(&Settings::default(), cx);
+    let shortcuts = Some(Target::Category(Category::Shortcuts));
+    let shown = Open::new(&root, cx).settings(shortcuts, cx);
+    let window = shown.0.window;
+    let reader = ScreenReader::start(window, cx);
+    let to = |name: &str, cx: &mut TestAppContext| {
+        for _ in 0..200 {
+            if reader.focus(cx).name == name {
+                return;
+            }
+            cx.simulate_keystrokes(window, "tab");
+        }
+        panic!("Tab does not reach {name}");
+    };
+    // The commands beside it are as they were, so only this one has buttons.
+    shown.update(cx, |view, _, cx| {
+        view.expanded_shortcut = Some("close_tab");
+        cx.notify();
+    });
+    let record = "Record Close tab";
+    // Refused, given up, and taken, the last time with the key that presses
+    // the button.
+    for keys in ["secondary-k", "escape", "secondary-alt-y", "ctrl-alt-enter"] {
+        to(record, cx);
+        press(window, "space", cx);
+        assert_eq!(reader.focus(cx).name, "Press a shortcut…", "{keys}");
+        match keys {
+            "ctrl-alt-enter" => press(window, keys, cx),
+            _ => cx.simulate_keystrokes(window, keys),
+        }
+        assert_eq!(reader.focus(cx).name, record, "{keys}");
+    }
+    let shortcut = |cx: &TestAppContext| {
+        cx.read(|cx| crate::hotkeys::shortcut_for(cx, Some(&root), "close_tab"))
+    };
+    assert_eq!(shortcut(cx).as_deref(), Some("ctrl-alt-enter"));
+    // A button that goes away with what it did.
+    to("Reset Close tab", cx);
+    press(window, "enter", cx);
+    assert_ne!(shortcut(cx).as_deref(), Some("ctrl-alt-enter"));
+    assert_eq!(reader.focus(cx).name, record);
+    to("Unbind Close tab", cx);
+    press(window, "enter", cx);
+    assert_eq!(shortcut(cx), None);
+    assert_eq!(reader.focus(cx).name, record);
 }
 
 /// The row that is marked as chosen is the place of the keyboard, though the

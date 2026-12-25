@@ -371,9 +371,8 @@ fn an_untouched_note_in_live_is_at_rest_after_it_gets_properties(cx: &mut TestAp
             let language = ws.settings.language;
             crate::properties::open_properties(open.doc.clone(), schema, language, window, cx)
         });
-        // Close, and then **Add property**, which is pressed when the key is
-        // let go.
-        cx.simulate_keystrokes(window, "tab tab");
+        // **Add property** has the keyboard, and is pressed when the key is let
+        // go.
         let mut drawn = draw(&open, cx);
         let keystroke = Keystroke::parse("space").unwrap();
         drawn.simulate_event(KeyDownEvent {
@@ -1436,6 +1435,7 @@ fn a_name_in_the_tree_is_kept_while_another_window_reads_the_vault(cx: &mut Test
     let field = open
         .workspace
         .read_with(cx, |ws, _| ws.tree_rename_input.clone());
+    open.update(cx, |ws, window, cx| ws.focus_handle.focus(window, cx));
     field.update(cx, |_, cx| cx.emit(InputEvent::Blur));
     assert!(root.join("Renamed.md").is_file());
 }

@@ -306,6 +306,12 @@ pub trait ActionExt: StatefulInteractiveElement + Styled + Sized {
         self.role(Role::Button)
             .aria_label(label)
             .tab_index(0)
+            // A dialog takes the Return that nobody claims for its answer.
+            .on_key_down(|event, window, _| {
+                if event.keystroke.key == "enter" && !event.keystroke.modifiers.modified() {
+                    window.prevent_default();
+                }
+            })
             .min_h(px(24.))
             .focus_visible(move |s| s.border_2().border_color(ring))
     }

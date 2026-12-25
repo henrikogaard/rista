@@ -1,5 +1,5 @@
 //! Read-only preview. The entire row opens its source, including task lines.
-use super::{BaseView, Computed, SpecSrc};
+use super::{takes_press, BaseView, Computed, SpecSrc};
 use crate::workspace_design::TypeScale as _;
 
 use gpui_kit::base::StyledExt as _;
@@ -77,6 +77,8 @@ impl BaseView {
                     result.view_names.iter().enumerate().map(|(i, name)| {
                         let this = this.clone();
                         Button::new(("report-view", i))
+                            .debug_selector(|| format!("report-view-{i}"))
+                            .map(|button| takes_press(button, &self.workspace))
                             .small()
                             .ghost()
                             .label(name.clone())
@@ -228,6 +230,8 @@ impl BaseView {
                                 .join(", ");
                             let label = format!("{title} · {fields}");
                             Button::new(("report-row", i))
+                                .debug_selector(|| format!("report-row-{i}"))
+                                .map(|row| takes_press(row, &ws))
                                 .ghost()
                                 .small()
                                 .w_full()

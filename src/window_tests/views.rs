@@ -1,7 +1,9 @@
 //! The keyboard and a screen reader in the views of a database.
 use super::*;
 use crate::headless::press;
+use crate::live_editor::LiveView;
 use crate::settings::ViewMode;
+use gpui_kit::{accesskit, AccessibleAction, Element as _, InteractiveElement as _};
 use gpui_kit::{Focusable as _, ScrollDelta, ScrollEvent};
 
 /// A folder with `notes` and a database that shows them as `view` says.
@@ -105,14 +107,20 @@ fn the_arrows_go_through_a_table_and_return_opens_or_edits(cx: &mut TestAppConte
     // The first row again, with its field.
     let boat = |name: &str| std::fs::read_to_string(root.join(name)).unwrap();
     assert_eq!(button(&open, "down", cx), "status: done · Ark");
-    assert_eq!(after(&open, "enter", cx).0, "TextInput");
+    let field = |keys, cx: &mut TestAppContext| {
+        let (role, name) = after(&open, keys, cx);
+        assert_eq!(role, "TextInput", "{keys}: {name}");
+        name
+    };
+    assert_eq!(field("enter", cx), "Edit status · Ark");
     cx.simulate_input(open.record.window, "ly");
     assert_eq!(button(&open, "escape", cx), "status: done · Ark");
     assert!(boat("Ark.md").contains("status: done\n"));
-    // Return in the field goes a row down, and the arrows go on from there.
+    // Return in the field goes a row down, says whose field it is now, and the
+    // arrows go on from there.
     after(&open, "enter end", cx);
     cx.simulate_input(open.record.window, "?");
-    after(&open, "enter", cx);
+    assert_eq!(field("enter", cx), "Edit status · Bow");
     assert!(boat("Ark.md").contains("status: done?\n"));
     assert_eq!(button(&open, "escape", cx), "status: active · Bow");
     // A yes or no turns where it stands.
@@ -663,7 +671,8 @@ fn a_date_in_a_cell_is_refused_aloud_each_time(cx: &mut TestAppContext) {
     let (_folder, root) = database(&notes, view);
     let open = open(&root, cx);
     let window = open.record.window;
-    assert_eq!(after(&open, "right enter", cx).0, "TextInput");
+    let (role, name) = after(&open, "right enter", cx);
+    assert_eq!((&*role, &*name), ("TextInput", "Edit due · Ark"));
     cx.simulate_keystrokes(window, "secondary-a");
     cx.simulate_input(window, "whenever");
     let mut reader = ScreenReader::start(window, cx);
@@ -843,4 +852,149 @@ fn a_card_opens_in_the_pane_beside_its_board(cx: &mut TestAppContext) {
     let (other, note) = shown(cx);
     assert_eq!(note, Some(root.join("Cog.md")));
     assert_ne!(other, pane);
+}
+
+/// What is clicked in a database in a note does what it is for, and the page
+/// does not open the database as text as well. Nor does it when the pointer
+/// slips off before the button is let go.
+#[gpui_kit::test]
+fn a_click_in_an_embedded_database_stays_there(cx: &mut TestAppContext) {
+    let day = chrono::Local::now().date_naive();
+    let properties = format!("status: done\ndue: {day}");
+    let notes: Vec<_> = (0..2)
+        .map(|ix| (format!("Boat {ix}"), properties.as_str()))
+        .collect();
+    let of = |kind: &str| {
+        format!(
+            "  - type: {kind}\n    name: One\n    order: [file.name, status, due]\n    \
+             groupBy: status\n    date: due\n  - type: table\n    name: Two\n"
+        )
+    };
+    let fence = |language: &str, text: &str| format!("```{language}\n{text}\n```\n");
+    let database_of = |kind: &str| (of(kind), "![[Fleet.base]]\n".to_owned());
+    let mut opened = vec![];
+    let report = fence("dataview", "TABLE status");
+    let broken = fence(
+        "base",
+        &format!("filters: \"1 +\"\nviews:\n{}", of("table")),
+    );
+    for ((view, embed), places) in [
+        (
+            database_of("table"),
+            &[
+                "base-row-0",
+                "base-heading-1",
+                "base-group-0",
+                "base-view-1",
+                "base-new-note",
+            ][..],
+        ),
+        (database_of("cards"), &["card-Boat 0"]),
+        (database_of("list"), &["line-Boat 0"]),
+        (database_of("kanban"), &["card-Boat 0", "kanban-new-0"]),
+        (
+            database_of("calendar"),
+            &["cal-next", "cal-today", "cal-day-0"],
+        ),
+        (database_of("timeline"), &["timeline-item-0"]),
+        ((of("table"), report), &["report-row-0"]),
+        ((of("table"), broken), &["report-view-1"]),
+        ((of("table"), fence("query", "Text")), &["query-Boat 0.md"]),
+    ] {
+        let (_folder, root) = database(&notes, &view);
+        for place in places {
+            std::fs::write(root.join("Note.md"), format!("Above.\n\n{embed}")).unwrap();
+            start(&in_view(ViewMode::Live), cx);
+            let open = Open::with(&root, "Note.md", cx);
+            draw(&open, cx).simulate_resize(size(px(1100.), px(900.)));
+            frames(&open, cx);
+            let live = live(&open, cx);
+            let mut drawn = draw(&open, cx);
+            let at = drawn.debug_bounds(place).expect(place);
+            // The edge of a row is beside its cells.
+            let at = point(at.left() + px(4.), at.center().y);
+            // Above the database, in the block it is.
+            let block = drawn.debug_bounds("live-block-1").unwrap();
+            let beside = point(block.center().x, block.top() + px(1.));
+            let button = MouseButton::Left;
+            drawn.simulate_mouse_down(at, button, Default::default());
+            drawn.simulate_mouse_up(beside, button, Default::default());
+            frames(&open, cx);
+            let untouched =
+                |cx: &mut TestAppContext| live.read_with(cx, |l, cx| l.is_untouched(cx));
+            if !untouched(cx) {
+                opened.push(format!("{place}, let go beside it"));
+            }
+            drawn.simulate_click(at, Default::default());
+            frames(&open, cx);
+            if !untouched(cx) {
+                opened.push(place.to_string());
+            }
+            if *place == "base-heading-1" {
+                // What has no use of its own opens the text.
+                drawn.simulate_click(beside, Default::default());
+                assert!(!untouched(cx));
+            }
+            close(open.record.window, cx);
+        }
+    }
+    assert_eq!(opened, Vec::<String>::new());
+}
+
+/// GPUI answers a screen reader with a click in the middle of a control, which
+/// in this one is a row that opens a note.
+#[gpui_kit::test]
+fn a_screen_reader_opens_the_text_of_a_database(cx: &mut TestAppContext) {
+    let notes: Vec<_> = (0..9).map(|ix| (format!("Boat {ix}"), "")).collect();
+    let (_folder, root) = database(&notes, "  - type: table\n    name: One\n");
+    std::fs::write(root.join("Note.md"), "Above.\n\n![[Fleet.base]]\n").unwrap();
+    start(&in_view(ViewMode::Live), cx);
+    let open = Open::with(&root, "Note.md", cx);
+    draw(&open, cx).simulate_resize(size(px(1100.), px(900.)));
+    let reader = ScreenReader::start(open.record.window, cx);
+    reader.one(Role::Button, "Edit line 3", cx);
+    // A test can't send the action. A control says that it takes it, and this
+    // one has nothing else that a press could be for.
+    let block = LiveView::name_block(div().id("block"), String::new(), 1, live(&open, cx));
+    let mut node = accesskit::Node::new(Role::Button);
+    block.write_a11y_info(&mut node);
+    assert!(node.supports_action(AccessibleAction::Click));
+    let mut drawn = draw(&open, cx);
+    let middle = drawn.debug_bounds("live-block-1").unwrap().center();
+    drawn.simulate_click(middle, Default::default());
+    let front = open
+        .workspace
+        .read_with(cx, |ws, cx| ws.active_document_path(cx));
+    assert_ne!(front, Some(root.join("Note.md")));
+}
+
+#[gpui_kit::test]
+fn the_rest_of_a_day_opens_with_the_keyboard_on_its_first_note(cx: &mut TestAppContext) {
+    let day = chrono::Local::now().date_naive();
+    let properties = format!("due: {day}");
+    let notes: Vec<_> = (0..5)
+        .map(|ix| (format!("Boat {ix}"), properties.as_str()))
+        .collect();
+    let view = "  - type: calendar\n    name: One\n    date: due\n";
+    let (_folder, root) = database(&notes, view);
+    start(&in_view(ViewMode::Live), cx);
+    let open = Open::with(&root, "Fleet.base", cx);
+    let window = open.record.window;
+    open.update(cx, |_, window, _| window.activate_window());
+    draw(&open, cx).simulate_resize(size(px(1100.), px(900.)));
+    let reader = ScreenReader::start(window, cx);
+    for _ in 0..90 {
+        if reader.focus(cx).name.starts_with("+2 more") {
+            break;
+        }
+        press(window, "tab", cx);
+    }
+    press(window, "enter", cx);
+    frames(&open, cx);
+    assert_eq!(reader.focus(cx).name, "Boat 3 · Boat 3.md");
+    press(window, "enter", cx);
+    let front = open
+        .workspace
+        .read_with(cx, |ws, cx| ws.active_document_path(cx));
+    assert_eq!(front, Some(root.join("Boat 3.md")));
 }

@@ -23,6 +23,8 @@ pub(crate) struct DateField {
     month: NaiveDate,
     today: NaiveDate,
     language: Language,
+    /// What a screen reader calls the field. A dialog has said what it is for.
+    name: SharedString,
     weekly_notes: bool,
     /// Someone has typed here, so the day it is read as is said.
     typed: bool,
@@ -74,6 +76,7 @@ impl DateField {
             month: month_of(today),
             today,
             language,
+            name: language.text("Date", "Dato").into(),
             weekly_notes: false,
             typed: false,
             refused: false,
@@ -85,6 +88,12 @@ impl DateField {
     /// so instead of showing a day.
     pub(crate) fn with_weekly_notes(mut self) -> Self {
         self.weekly_notes = true;
+        self
+    }
+
+    /// For a field that no dialog stands around.
+    pub(crate) fn named(mut self, name: impl Into<SharedString>) -> Self {
+        self.name = name.into();
         self
     }
 
@@ -242,7 +251,7 @@ impl Render for DateField {
         v_flex()
             .w_full()
             .gap_2()
-            .child(Input::new(&self.input).aria_label(language.text("Date", "Dato")))
+            .child(Input::new(&self.input).aria_label(self.name.clone()))
             .child(div().min_h(px(16.)).map(|line| {
                 match self.refused {
                     true => line.child(crate::dialogs::refusal("date-field-refused", reading, cx)),

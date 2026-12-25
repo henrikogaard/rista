@@ -70,6 +70,10 @@ pub struct SettingsView {
     installed_spell_languages: Vec<String>,
     capture_focus: FocusHandle,
     recording: Option<String>,
+    /// The command that was given a shortcut last. Its **Record** button has
+    /// this focus, so that it is not to be found again.
+    recorded: Option<String>,
+    record_focus: FocusHandle,
     expanded_shortcut: Option<&'static str>,
     hotkey_notice: Option<HotkeyNotice>,
     font_select: Entity<SelectState<Values>>,
@@ -370,6 +374,8 @@ impl SettingsView {
             installed_spell_languages,
             capture_focus,
             recording: None,
+            recorded: None,
+            record_focus: cx.focus_handle(),
             expanded_shortcut: None,
             hotkey_notice: None,
             theme_write_failed: false,
@@ -653,8 +659,16 @@ impl SettingsView {
     }
 
     fn stop_recording(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.recording = None;
-        self.focus_search(window, cx);
+        if let Some(id) = self.recording.take() {
+            self.back_to_shortcut(id, window, cx);
+        }
+    }
+
+    /// The keyboard goes to the **Record** button of a command, or to the
+    /// search field when it is not on the page.
+    fn back_to_shortcut(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.recorded = Some(id);
+        self.record_focus.focus(window, cx);
         cx.notify();
     }
 
@@ -709,10 +723,8 @@ impl SettingsView {
         let shortcut = event.keystroke.unparse(cx.platform_info().os);
         let root = self.shortcut_root();
         let result = hotkeys::set_binding(cx, root.as_deref(), &id, Some(shortcut));
-        self.recording = None;
         self.apply_hotkey_result(result, cx);
-        self.active_search()
-            .update(cx, |input, cx| input.focus(window, cx));
+        self.stop_recording(window, cx);
     }
 
     fn shortcut_label(shortcut: Option<&str>, unbound: &str) -> gpui_kit::Div {
@@ -787,11 +799,13 @@ impl SettingsView {
             rows = rows.child(self.hotkey_row(spec, language, unbound, cx).keyboard_stop());
         }
         if !has_commands {
+            let none = language.text("No matching shortcuts", "Ingen snarveier samsvarer");
             rows = rows.child(
                 div()
                     .text_caption()
                     .text_color(cx.theme().muted_foreground)
-                    .child(language.text("No matching shortcuts", "Ingen snarveier samsvarer")),
+                    .child(none)
+                    .child(Settled::new("shortcuts-empty", none)),
             );
         }
 
@@ -1077,6 +1091,9 @@ impl SettingsView {
                             .label(record_text)
                             .small()
                             .ghost()
+                            .when(self.recorded.as_deref() == Some(spec.id), |button| {
+                                button.track_focus(&self.record_focus)
+                            })
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.start_hotkey_recording(record_id.clone(), window, cx);
                             })),
@@ -1097,8 +1114,7 @@ impl SettingsView {
                                     let result =
                                         hotkeys::set_binding(cx, root.as_deref(), &unbind_id, None);
                                     this.apply_hotkey_result(result, cx);
-                                    this.active_search()
-                                        .update(cx, |input, cx| input.focus(window, cx));
+                                    this.back_to_shortcut(unbind_id.clone(), window, cx);
                                 })),
                         )
                     })
@@ -1118,8 +1134,7 @@ impl SettingsView {
                                     let result =
                                         hotkeys::reset_command(cx, root.as_deref(), &reset_id);
                                     this.apply_hotkey_result(result, cx);
-                                    this.active_search()
-                                        .update(cx, |input, cx| input.focus(window, cx));
+                                    this.back_to_shortcut(reset_id.clone(), window, cx);
                                 })),
                         )
                     })

@@ -1745,7 +1745,7 @@ impl CanvasView {
                 );
             }
             dialog
-                .named_dialog(
+                .named_form(
                     language.text("Canvas selection", "Canvas-utvalg"),
                     DialogSize::Small,
                     language,

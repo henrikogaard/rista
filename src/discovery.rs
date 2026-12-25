@@ -1,7 +1,7 @@
 //! Shared result rows and ways to move between the command palette,
 //! the file switcher and full-text search.
 use super::*;
-use crate::accessibility::{arrows_came_to, back_to_field, ArrowsExt as _};
+use crate::accessibility::{arrows_came_to, back_to_field, ArrowsExt as _, Settled};
 use crate::hotkeys;
 
 pub(crate) struct TabTitle {
@@ -217,6 +217,18 @@ pub(super) fn picker_dialog(
         .w_full()
         .child(picker);
     (dialog.w(px(600.)).close_button(false).p_0().border_0()).child(picker)
+}
+
+/// What a picker shows when nothing matches.
+pub(super) fn no_match(words: &'static str, cx: &App) -> Div {
+    div()
+        .w_full()
+        .px_3()
+        .py_4()
+        .text_label()
+        .text_color(cx.theme().muted_foreground)
+        .child(words)
+        .child(Settled::new("picker-empty", words))
 }
 
 /// The list of a picker is `most` high at most. In a low window it gets what

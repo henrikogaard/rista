@@ -75,9 +75,11 @@ impl ExportKind {
 
 /// The row that makes the three export dialogs one window. A kind that
 /// needs another dialog swaps this one for it; `in_place` changes the file
-/// format without leaving.
+/// format without leaving. `first` is the kind the dialog opened with, which
+/// gets the keyboard.
 pub(super) fn export_kinds(
     current: ExportKind,
+    first: (ExportKind, &FocusHandle),
     language: Language,
     workspace: &WeakEntity<Workspace>,
     busy: bool,
@@ -106,12 +108,19 @@ pub(super) fn export_kinds(
                 kind == current,
                 cx,
             )
+            .when(kind == first.0, |button| button.track_focus(first.1))
             .disabled(busy || !available)
             .when(!available, |button| {
                 button.tooltip(language.text("Open a note first", "Åpne et notat først"))
             })
-            .on_click(move |_, window, cx| {
+            .on_click(move |event, window, cx| {
                 if kind == current {
+                    // Return goes on with what is chosen, as from the heading.
+                    if matches!(event, ClickEvent::Keyboard(key) if key.button == KeyboardButton::Enter)
+                    {
+                        let confirm = gpui_kit::base::actions::Confirm { secondary: false };
+                        window.dispatch_action(Box::new(confirm), cx);
+                    }
                     return;
                 }
                 if let (Some(format), Some(set)) = (kind.format(), &in_place) {
@@ -273,6 +282,9 @@ impl Workspace {
             }
         });
         self.refocus(window, cx);
+        let opened_with = ExportKind::of(format);
+        let first = cx.focus_handle();
+        let keyboard = first.clone();
         window.open_dialog(cx, move |dialog, _, cx| {
             let ui = Metrics::get(cx);
             let margin_label = language.text("Margins (mm, 5–50)", "Marger (mm, 5–50)");
@@ -356,6 +368,7 @@ impl Workspace {
                         .text_label()
                         .child(export_kinds(
                             ExportKind::of(format),
+                            (opened_with, &first),
                             language,
                             &workspace,
                             false,
@@ -467,6 +480,7 @@ impl Workspace {
                     view.update(cx, |this, cx| this.refocus(window, cx));
                 })
         });
+        window.defer(cx, move |window, cx| keyboard.focus(window, cx));
     }
 
     #[allow(clippy::too_many_arguments)]

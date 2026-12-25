@@ -103,7 +103,11 @@ fn a_form_says_its_title_and_every_refusal(cx: &mut TestAppContext) {
     let field = reader.focus(cx);
     assert!(field.is(Role::TextInput), "{field:?}");
     assert_eq!(field.name, "Navn");
-    reader.one(Role::Dialog, "Ny mappe", cx);
+    let title = match cfg!(windows) {
+        true => Role::Status,
+        false => Role::Dialog,
+    };
+    reader.one(title, "Ny mappe", cx);
     reader.one(Role::Button, "Lukk", cx);
     // The hint is read by who looks for it.
     reader.one(Role::Label, "Skråstrek lager flere.", cx);
@@ -202,6 +206,41 @@ fn the_count_of_a_search_is_said_once_it_settles(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_picker_says_once_that_nothing_matches(cx: &mut TestAppContext) {
+    for none in [
+        "No matches. Try a shorter name or part of a path.",
+        "No matches. Try another keyword or search the vault.",
+        "No tool by that name.",
+    ] {
+        let (_folder, root) = vault("Text.\n");
+        start(&in_view(ViewMode::Source), cx);
+        let open = Open::new(&root, cx);
+        let window = open.record.window;
+        open.update(cx, |ws, window, cx| {
+            window.activate_window();
+            match none {
+                _ if none.contains("path") => ws.open_quick_for(String::new(), window, cx),
+                _ if none.contains("tool") => ws.open_tools_for(None, window, cx),
+                _ => ws.open_palette(window, cx),
+            }
+        });
+        let mut reader = ScreenReader::start(window, cx);
+        reader.said(cx);
+        for letter in ["q", "x", "z"] {
+            cx.simulate_input(window, letter);
+            assert_eq!(reader.said(cx), Vec::<String>::new(), "{none}");
+        }
+        cx.executor().advance_clock(PAUSE);
+        assert_eq!(reader.said(cx), [none]);
+        // One more letter changes nothing.
+        cx.simulate_input(window, "q");
+        cx.executor().advance_clock(PAUSE);
+        assert_eq!(reader.said(cx), Vec::<String>::new(), "{none}");
+        close(window, cx);
+    }
+}
+
+#[gpui_kit::test]
 fn files_have_a_list_with_a_name_and_a_level_each(cx: &mut TestAppContext) {
     let (_folder, root) = vault("Text.\n");
     std::fs::create_dir(root.join("Boats")).unwrap();
@@ -220,6 +259,38 @@ fn files_have_a_list_with_a_name_and_a_level_each(cx: &mut TestAppContext) {
     };
     assert_eq!(level("Boats", cx), Some(0));
     assert_eq!(level("Vega", cx), Some(1));
+}
+
+#[gpui_kit::test]
+fn a_folder_without_notes_is_read_as_the_other_rows(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Text.\n");
+    for folder in ["Boats", "Boats/Old", "Pictures"] {
+        std::fs::create_dir(root.join(folder)).unwrap();
+    }
+    start(&norwegian(ViewMode::Live), cx);
+    let open = Open::new(&root, cx);
+    let window = open.record.window;
+    let reader = ScreenReader::start(window, cx);
+    open.update(cx, |_, window, _| window.activate_window());
+    let _ = draw(&open, cx);
+    let row = |keys, cx: &mut TestAppContext| {
+        cx.simulate_keystrokes(window, keys);
+        let _ = draw(&open, cx);
+        let row = reader.focus(cx);
+        assert!(row.is(Role::Button), "{keys}: {row:?}");
+        (row.name, row.level.unwrap())
+    };
+    let pictures = ("Åpne mappe Pictures".to_owned(), 0);
+    assert_eq!(row("f6 up", cx), pictures);
+    // The name in the row does not say the same again.
+    reader.one(Role::Button, &pictures.0, cx);
+    // Return opens its page as elsewhere, and F6 goes back to the row.
+    cx.simulate_keystrokes(window, "enter");
+    let _ = draw(&open, cx);
+    assert_eq!(reader.focus(cx).name, "Pictures");
+    assert_eq!(row("f6", cx), pictures);
+    // Further in it says how far.
+    assert_eq!(row("up right down", cx), ("Åpne mappe Old".to_owned(), 1));
 }
 
 #[gpui_kit::test]
@@ -658,7 +729,12 @@ fn every_page_tells_which_one_it_is(cx: &mut TestAppContext) {
         list.update(cx, |list, cx| list.focus(window, cx));
     });
     cx.simulate_keystrokes(window, "home down");
-    assert_eq!(reader.focus(cx).name, "Utvid Coast");
+    // Windows reads whether it is folded by itself.
+    let name = match cfg!(windows) {
+        true => "Coast",
+        false => "Utvid Coast",
+    };
+    assert_eq!(reader.focus(cx).name, name);
     cx.simulate_keystrokes(window, "enter");
     told("Coast", cx);
 }

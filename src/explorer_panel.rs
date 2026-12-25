@@ -43,10 +43,10 @@ impl Workspace {
     }
 
     pub(super) fn unsaved_for_move(
-        &mut self,
+        &self,
         root: &Path,
         cx: &mut Context<Self>,
-    ) -> Option<Vec<Unsaved>> {
+    ) -> Result<Vec<Unsaved>, SharedString> {
         let peers = cx.global::<crate::windows::WindowManager>().records.clone();
         let mut unsaved = Vec::new();
         self.collect_unsaved(root, &mut unsaved, cx);
@@ -57,28 +57,28 @@ impl Workspace {
                 })
             });
             if !matches!(result, Ok(Ok(()))) {
-                self.note_problem(
-                    self.tr(
+                return Err(self
+                    .tr(
                         "Could not check another window.",
                         "Kunne ikke kontrollere et annet vindu.",
-                    ),
-                    cx,
-                );
-                return None;
+                    )
+                    .into());
             }
         }
 
-        Some(unsaved)
+        Ok(unsaved)
     }
 
+    /// Says that it is done. The caller tells why it is not, since the field
+    /// the name was typed in may still be open.
     pub(super) fn move_with_links(
         &mut self,
         source: PathBuf,
         destination: PathBuf,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        if let Some(plan) = self.commit_move(&source, &destination, None, window, cx) {
+    ) -> Result<(), SharedString> {
+        if let Some(plan) = self.try_move(&source, &destination, None, None, window, cx)? {
             let moved = plan.clone();
             self.move_undo.push(plan);
             let message = if source.file_name() == destination.file_name() {
@@ -93,6 +93,7 @@ impl Workspace {
                 cx,
             );
         }
+        Ok(())
     }
 
     pub(super) fn commit_move(
@@ -115,18 +116,33 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Rc<MovePlan>> {
+        let moved = self.try_move(source, destination, undo, reviewed, window, cx);
+        moved.unwrap_or_else(|problem| {
+            self.note_problem(problem, cx);
+            None
+        })
+    }
+
+    /// `None` when there was nothing to move.
+    fn try_move(
+        &mut self,
+        source: &Path,
+        destination: &Path,
+        undo: Option<&MovePlan>,
+        reviewed: Option<&MovePlan>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<Option<Rc<MovePlan>>, SharedString> {
         if source == destination {
-            return None;
+            return Ok(None);
         }
         if crate::canvas::rejects_canvas_kind_change(source, destination, source.is_dir()) {
-            self.note_problem(
-                self.tr(
+            return Err(self
+                .tr(
                     "Renaming cannot convert between Canvas and text documents.",
                     "Et nytt filnavn kan ikke konvertere mellom Canvas- og tekstdokumenter.",
-                ),
-                cx,
-            );
-            return None;
+                )
+                .into());
         }
         let Some(root) = self
             .vault
@@ -136,7 +152,7 @@ impl Workspace {
             .filter(|root| source.starts_with(root))
         else {
             if reviewed.is_some() {
-                return None;
+                return Ok(None);
             }
             // An editable standalone title can still be renamed in its own directory.
             if let Some(dir) = source
@@ -146,14 +162,12 @@ impl Workspace {
                 if crate::explorer::move_entry(dir, source, destination).is_ok() {
                     self.repoint_moved_entry(source, destination, &[], window, cx);
                     self.note_status(self.tr("Renamed", "Navnet er endret"), cx);
-                    return None;
+                    return Ok(None);
                 }
             }
-            self.note_problem(
-                self.tr("Cannot rename this file.", "Kan ikke endre filnavnet."),
-                cx,
-            );
-            return None;
+            return Err(self
+                .tr("Cannot rename this file.", "Kan ikke endre filnavnet.")
+                .into());
         };
 
         let peers = cx.global::<crate::windows::WindowManager>().records.clone();
@@ -188,8 +202,7 @@ impl Workspace {
                     ),
                     _ => error.message(self.settings.language == Language::Norwegian),
                 };
-                self.note_problem(message, cx);
-                return None;
+                return Err(message.into());
             }
         };
         let changed = plan.changed_files().collect::<Vec<_>>();
@@ -208,7 +221,7 @@ impl Workspace {
                 })
             });
         }
-        Some(Rc::new(plan))
+        Ok(Some(Rc::new(plan)))
     }
 
     pub(super) fn render_explorer_controls(&self, cx: &mut Context<Self>) -> Div {
@@ -535,8 +548,16 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Enter or a click elsewhere: the name is kept if it is a new one that
-    /// can be used. `keys` hands the keys back to the tree.
+    /// Focus that went elsewhere keeps the name, as a file manager does.
+    pub(super) fn tree_name_left(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.name_left(&self.tree_rename_input, window, cx) {
+            self.commit_tree_rename(false, window, cx);
+        }
+    }
+
+    /// The name is kept if it is a new one that can be used. `keys`, for Enter,
+    /// hands the keys back to the tree, or leaves them in the field when the
+    /// name is refused.
     pub(super) fn commit_tree_rename(
         &mut self,
         keys: bool,
@@ -555,10 +576,14 @@ impl Workspace {
                     "Et navn kan ikke inneholde skråstrek. Bruk Flytt… for å legge det i en annen mappe.",
                 )))
             } else {
-                self.commit_rename(path, &typed, window, cx)
+                self.commit_rename(path.clone(), &typed, window, cx)
             };
             if let Err(problem) = moved {
                 self.note_problem(problem, cx);
+                if keys {
+                    self.tree_rename = Some(path);
+                    return;
+                }
             }
         }
         if keys {
@@ -716,16 +741,11 @@ impl Workspace {
                 .placeholder(title)
                 .group(CommandGroup::new().items(items.clone()))
                 .empty(move |_, _, cx| {
-                    div()
-                        .w_full()
-                        .px_3()
-                        .py_4()
-                        .text_label()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(language.text(
-                            "No matches. Try a shorter name or part of a path.",
-                            "Ingen treff. Prøv et kortere navn eller en del av stien.",
-                        ))
+                    let words = language.text(
+                        "No matches. Try a shorter name or part of a path.",
+                        "Ingen treff. Prøv et kortere navn eller en del av stien.",
+                    );
+                    discovery::no_match(words, cx)
                 });
             let command = discovery::fit(command, px(420.), window);
             let command = command.on_confirm(move |index, window, cx| {

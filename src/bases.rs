@@ -36,7 +36,7 @@ use compatibility::Filter;
 pub use dataview::dataview_diagnostic;
 
 use crate::accessibility::{fold_name, ActionExt, IconButtonExt};
-use crate::app::Workspace;
+use crate::app::{takes_press, Workspace};
 use crate::dialogs::{DialogExt, DialogSize};
 use crate::document::Document;
 use crate::properties;
@@ -4962,7 +4962,7 @@ fn open_calendar_overflow(
                     },
                 ));
         dialog
-            .named_dialog(
+            .named_form(
                 format!("{} · {day}", lang.text("More notes", "Flere notater")),
                 DialogSize::Small,
                 lang,
@@ -5042,6 +5042,8 @@ impl BaseView {
             let this = this.clone();
             div()
                 .id((id, 0usize))
+                .debug_selector(|| id.into())
+                .map(|button| takes_press(button, &self.workspace))
                 .named_action(action, theme.ring)
                 .min_w(px(24.))
                 .text_center()
@@ -5099,6 +5101,8 @@ impl BaseView {
                 let mut items = by_day.remove(&day).unwrap_or_default();
                 let mut cell = div()
                     .id(("cal-day", (w * 7 + c) as usize))
+                    .debug_selector(|| format!("cal-day-{}", w * 7 + c))
+                    .map(|cell| takes_press(cell, &self.workspace))
                     .role(Role::Button)
                     .aria_label(format!("{} {day}", lang.text("Daily note", "Dagsnotat")))
                     .flex_1()
@@ -5321,6 +5325,8 @@ impl BaseView {
             body = body.child(
                 h_flex()
                     .id(("timeline-item", index))
+                    .debug_selector(|| format!("timeline-item-{index}"))
+                    .map(|item| takes_press(item, &self.workspace))
                     .role(Role::Button)
                     .aria_label(format!("{} {title}", lang.text("Open", "Åpne")))
                     .absolute()
@@ -5529,6 +5535,7 @@ impl Render for BaseView {
                     div()
                         .id(("base-view", ix))
                         .debug_selector(move || format!("base-view-{ix}"))
+                        .map(|tab| takes_press(tab, &self.workspace))
                         .role(Role::Tab)
                         .aria_label(name.clone())
                         .aria_selected(ix == shown)
@@ -5760,6 +5767,7 @@ impl Render for BaseView {
                             .accessibility_label(words.note)
                             .when(!icons, |button| button.label(words.note))
                             .debug_selector(|| "base-new-note".into())
+                            .map(|button| takes_press(button, &self.workspace))
                             .tooltip(lang.text(
                                 "New note matching this view",
                                 "Nytt notat i denne visningen",
@@ -5918,6 +5926,7 @@ impl Render for BaseView {
                     cx,
                 );
                 sized_cell(heading, &eff_sizes, ix)
+                    .debug_selector(|| format!("base-heading-{ix}"))
                     .relative()
                     .text_caption()
                     .font_medium()
@@ -6287,6 +6296,8 @@ impl Render for BaseView {
                     col = col.child(
                         div().w_full().when(at, |d| d.on_prepaint(follow)).child(
                             Button::new(("kanban-new", gcol))
+                                .debug_selector(|| format!("kanban-new-{gcol}"))
+                                .map(|button| takes_press(button, &self.workspace))
                                 .ghost()
                                 .small()
                                 .w_full()
@@ -6747,6 +6758,8 @@ impl Render for BaseView {
                 rows = rows.child(
                     div()
                         .id(("base-row", ix))
+                        .debug_selector(|| format!("base-row-{ix}"))
+                        .map(|row| takes_press(row, &self.workspace))
                         .w_full()
                         .pl_2()
                         .pr_4()
@@ -6774,7 +6787,7 @@ impl Render for BaseView {
                                     if self.cell_edit.as_ref().is_some_and(|edit| {
                                         edit.is_at(&row.path, cix, editable_prop(cix).as_deref())
                                     }) {
-                                        self.cell_field(&eff_sizes, cix, lang, cx)
+                                        self.cell_field(&eff_sizes, cix, cx)
                                     } else if let Some(target) = &cell.link {
                                         let target = target.clone();
                                         let workspace = self.workspace.clone();
