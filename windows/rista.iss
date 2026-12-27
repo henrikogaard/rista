@@ -2,7 +2,7 @@
 AppId=no.ogard.rista
 AppName=Rísta
 AppVersion={#AppVersion}
-AppPublisher=Henrik Øgård
+AppPublisher=Ogard Labs AS
 AppComments=Experimental and unsigned. No automatic updates.
 DefaultDirName={localappdata}\Programs\Rista
 PrivilegesRequired=lowest
