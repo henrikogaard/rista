@@ -14,7 +14,7 @@ FILETYPE 0x1
     {
         BLOCK "040904b0"
         {
-            VALUE "CompanyName", "Henrik Øgård"
+            VALUE "CompanyName", "Ogard Labs AS"
             VALUE "FileDescription", "Rísta"
             VALUE "FileVersion", VERSION_TEXT
             VALUE "InternalName", "rista"

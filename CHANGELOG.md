@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+## v0.8.1 — Unreleased
+
+### Windows publisher
+
+- Windows shows Ogard Labs AS as the publisher in Installed Apps and as the company in the file properties of `rista.exe`. The experimental installer is still unsigned. Windows users need to download and install updates themselves.
+
+### Screen readers and keyboard navigation
 
 - A screen reader is told much more on every system. It gets the text you write, the insertion point and the names of text fields, and in Preview the whole note from the top down, with its properties, lists, tables, callouts, formulas and pictures. A question has the keyboard when it opens and says its title and text, and a form says its title. Most forms begin in their first field or on their first choice. Messages, the number of matches and that nothing matches are said once, when they turn up, and why something was refused each time. A date form says which day it reads. A page that has the keyboard, such as the graph, says its name. What can be folded says whether it is. The choices in Settings say which setting they belong to, a table cell says its heading and row, menus and the file list have names, and headings in Live are headings. It is told which row the arrows choose in menus, quick open, commands, search, the theme gallery, lists of values, the lists that come up while you write, the values of a database cell and the list of attachments. This was tried with Narrator on Windows 11, by reading what it said from its log. In Live, its scan mode stops at the first properties, callout or table, so read such a note in Preview. VoiceOver and Orca have not been tried with this version. [What is told and what is left](docs/accessibility.md#what-a-screen-reader-is-told).
 - Tables, boards, cards and lists in a `.base` file can be used with the keyboard and read by a screen reader. A view is one stop for Tab. The arrows go between headings, groups, cells, cards and **New**, and Return does what a click does. In a `.base` file they go on from what you click. The views have tabs that **←** and **→** go along.
@@ -12,6 +18,9 @@
 - F6 goes to the open note in the file list, or to the folder it is in when that is folded. Before, it went to the first or the last chosen row.
 - The form for a date property opens with the keyboard on the date, and its calendar starts the week on Monday.
 - Fixed: in lists such as **Recent vaults**, **Insert template** and **Page history**, Return on a row closed the list without choosing it.
+
+### File names and keyboard focus
+
 - Fixed: a title or a file name that can't be used, such as one that is taken, was dropped. After Return the field stays open, so you can correct it.
 - Fixed: a title or a file name you had not finished was used as soon as you went to another app.
 - Fixed: a title or a file name you were still writing was lost when you quit or closed the window. The file gets the new name first. If the name can't be used, the window stays open and a message says why.
@@ -34,6 +43,9 @@
 - A row of choices in Settings, the theme editor and the graph is one stop for Tab. **←** and **→** go between the choices, and Space chooses. Before, each choice was a stop.
 - Tab goes to links to the web in Preview and on the cards of a canvas, and Return opens them. Links to notes and tags still need the pointer.
 - The ring that shows what has the keyboard appears when you use the keyboard, and not after a click on a button.
+
+### Writing and reading
+
 - The insertion point and Backspace take an emoji, or a letter with several accents, as one character.
 - After a double or triple click, dragging selects whole words or lines. A double click beside the text selects the last word.
 - On a Mac, **↑** on the first line of a text goes to its start, and **↓** on the last line to its end.
@@ -43,6 +55,9 @@
 - In Preview, highlighted text is black or white, whichever is easier to read on its colour. `<sup>`, `<sub>`, `<kbd>` and more HTML in a line are drawn, and several spaces in a row show as one.
 - A note that the Markdown parser stops at shows as plain text in Preview. Before, Preview said that it couldn't show it.
 - In Source, the lines that mark an indent go on through blank lines, and the one you are in stands out. A folded section also hides its last line.
+
+### Windows, menus and boards
+
 - Mac: scrolling bounces at the ends of a page or a list.
 - Linux: the window buttons follow the order and the side the desktop has chosen.
 - A long name in a menu ends with dots, a long menu opens at the chosen row, and long tooltips take more lines.
@@ -56,6 +71,9 @@
 - Fixed: in Source, the `]]` of a link in the properties was invisible on the lines you are not in.
 - Fixed: in a narrow sidebar, the calendar's button for today's note fell outside the panel. The name of the month is shortened instead.
 - Fixed: in larger text, the choices for the graph's colours stuck out of their panel, and the hint in the filter on the Tasks page was cut off in Norwegian.
+
+### Saving and recovering notes
+
 - When Rísta can't save before you quit, close the window, or switch or close the vault, the message names what is not saved. It stays until all of it is saved.
 - Fixed: when the vault's folder was missing at start, Rísta said that the file of a saved tab was missing. It names the folder and says what to do. The tabs come back when the folder does, however many starts that takes. Before, they were let go after ten. They also come along when you open the folder in its new place. If another vault is opened instead, Rísta says that the tabs are closed.
 - **Compare changes**, **Page history** and the agent's changes show only the lines that differ. Before, every line between two changes was shown as removed and added. With more than about 2,800 removed and added lines, everything from the first change to the last is still shown.

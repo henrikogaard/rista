@@ -226,6 +226,8 @@ jobs:
           function Test-Registration {
             Assert ((Get-ItemProperty $uninstall).DisplayVersion -eq $env:VERSION) 'Wrong installed version'
             Assert ((Get-ItemProperty $uninstall).DisplayName -eq 'Rísta') 'Wrong name among installed apps'
+            Assert ((Get-ItemProperty $uninstall).Publisher -ceq 'Ogard Labs AS') 'Wrong publisher among installed apps'
+            Assert ((Get-Item $exe).VersionInfo.CompanyName -ceq 'Ogard Labs AS') 'Wrong company in rista.exe'
             Assert ((Get-ItemProperty $icon).'(default)' -eq "$exe,0") 'Wrong icon for Markdown files'
             foreach ($key in $handlers) {
               Assert ((Get-ItemProperty $key).'(default)' -eq "`"$exe`" --desktop-open `"%1`"") "Wrong handler in $key"
